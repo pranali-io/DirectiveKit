@@ -1,0 +1,274 @@
+import Foundation
+import Observation
+import SwiftUI
+
+/// High-level plug-and-play facade bundling DirectiveKit's 3 layers:
+/// Layer 1 (DirectiveRegistry) + Layer 2 (DirectiveHeuristicLayer) + Layer 3 (Pluggable Brains & Audio).
+@MainActor @Observable public final class DirectiveEngine {
+    public enum BrainPreference: String, CaseIterable, Identifiable, Sendable {
+        case appleOnDevice = "Apple On-Device"
+        case openAIRealtime = "OpenAI Realtime"
+        case deterministicOnly = "Offline Rules"
+        public var id: Self { self }
+    }
+
+    public let registry = DirectiveRegistry()
+    public let memory = DirectiveMemory()
+    public let heuristics: DirectiveHeuristicLayer
+    public let pipeline: DirectivePipeline
+    public let briefPlanner: DirectiveBriefPlanner
+    public let speech = DirectiveSpeechInput()
+    public let feedback = DirectiveVoiceFeedback()
+
+    public let appleBrain = AppleFoundationBrain()
+    public let openAIBrain: OpenAIRealtimeBrain
+    public let hybridBrain: HybridDirectiveBrain
+
+    public var brainPreference: BrainPreference = .appleOnDevice {
+        didSet { syncBrainSelection() }
+    }
+    public private(set) var lastUtterance = ""
+    public private(set) var lastStatusSummary = "Ready"
+
+    public init(
+        lexicons: [DirectiveLexicon] = [.universal],
+        aliasPersistenceKey: String? = "directivekit.userAliases.v1",
+        openAIKeychainAccount: String = "openai.realtime.apikey"
+    ) {
+        let heur = DirectiveHeuristicLayer(lexicons: lexicons, persistenceKey: aliasPersistenceKey)
+        let pipe = DirectivePipeline(registry: registry, memory: memory)
+        self.heuristics = heur
+        self.pipeline = pipe
+        self.briefPlanner = DirectiveBriefPlanner(registry: registry, pipeline: pipe)
+        self.openAIBrain = OpenAIRealtimeBrain(keychainAccount: openAIKeychainAccount)
+        self.hybridBrain = HybridDirectiveBrain(heuristics: heur, llmBrain: appleBrain)
+
+        pipe.onWhisperConfirmation = { [weak self] text, ok in
+            self?.lastStatusSummary = text
+            self?.feedback.announce(text, success: ok)
+        }
+        speech.onFinalUtterance = { [weak self] utterance in
+            guard let self else { return }
+            Task { @MainActor in
+                if self.speech.listeningMode == .briefDictation {
+                    _ = try? await self.dictateBrief(utterance)
+                } else {
+                    _ = await self.process(utterance: utterance)
+                }
+            }
+        }
+        syncBrainSelection()
+    }
+
+    private func syncBrainSelection() {
+        switch brainPreference {
+        case .appleOnDevice:
+            hybridBrain.llmBrain = appleBrain
+        case .openAIRealtime:
+            hybridBrain.llmBrain = openAIBrain
+        case .deterministicOnly:
+            hybridBrain.llmBrain = nil
+        }
+    }
+
+    public var activeBrainLabel: String {
+        switch brainPreference {
+        case .appleOnDevice:
+            return appleBrain.isAvailable ? "Apple On-Device + Rules" : "Offline Rules (Apple Intelligence unavailable)"
+        case .openAIRealtime:
+            return openAIBrain.isAvailable ? "OpenAI Realtime + Rules" : "OpenAI Realtime (Key not set)"
+        case .deterministicOnly:
+            return "Offline Rules"
+        }
+    }
+
+    /// Interprets and executes a live spoken or typed utterance immediately through the 3-layer pipeline.
+    @discardableResult
+    public func process(utterance: String) async -> [DirectiveExecutionResult] {
+        lastUtterance = utterance
+        do {
+            let plan = try await hybridBrain.interpret(utterance: utterance, registry: registry, memory: memory)
+            if plan.commands.isEmpty {
+                lastStatusSummary = "Not recognized"
+                return []
+            }
+            return await pipeline.execute(plan)
+        } catch {
+            lastStatusSummary = "Voice error"
+            return []
+        }
+    }
+
+    /// Parses a multi-sentence spoken brief into an inspectable checklist of checks and actions.
+    public func dictateBrief(_ transcript: String) async throws -> DirectiveBrief {
+        lastUtterance = transcript
+        let brief = try await briefPlanner.buildBrief(from: transcript, using: hybridBrain)
+        lastStatusSummary = "\(brief.checks.count) checks · \(brief.actions.count) actions"
+        return brief
+    }
+
+    /// Saves a named baseline snapshot across all registered controls (enabling "back to one").
+    public func saveBaselineMark(named name: String = "one") {
+        memory.saveCheckpoint(named: name, snapshot: registry.captureSnapshot())
+    }
+}
+
+// MARK: - SwiftUI Declarative Integration (Zero-Boilerplate View Modifiers)
+
+private struct DirectiveEngineKey: EnvironmentKey {
+    static let defaultValue: DirectiveEngine? = nil
+}
+
+private struct DirectiveScopeKey: EnvironmentKey {
+    static let defaultValue: String? = nil
+}
+
+public extension EnvironmentValues {
+    var directiveEngine: DirectiveEngine? {
+        get { self[DirectiveEngineKey.self] }
+        set { self[DirectiveEngineKey.self] = newValue }
+    }
+    var directiveScope: String? {
+        get { self[DirectiveScopeKey.self] }
+        set { self[DirectiveScopeKey.self] = newValue }
+    }
+}
+
+public extension View {
+    /// Injects a DirectiveEngine into the SwiftUI environment so child views automatically register capabilities.
+    func directiveEngine(_ engine: DirectiveEngine) -> some View {
+        environment(\.directiveEngine, engine)
+    }
+
+    /// Sets the ambient target scope (e.g., "ILCE-1", "kitchen") inherited by descendant `.directiveAction` modifiers.
+    func directiveScope(_ scope: String?) -> some View {
+        environment(\.directiveScope, scope)
+    }
+
+    /// Makes any SwiftUI view immediately voice-controlled with smart defaults.
+    func directiveAction(
+        _ id: String,
+        title: String? = nil,
+        synonyms: [String] = [],
+        parameter: DirectiveParameterKind = .trigger,
+        safety: DirectiveSafetyTier = .immediate,
+        execution: DirectiveExecutionPolicy = .parallel,
+        isReadOnlyCheck: Bool = false,
+        guardKey: String? = nil,
+        currentValue: (@MainActor () -> DirectiveValue)? = nil,
+        perform: @escaping @MainActor (DirectiveInvocation) async throws -> DirectiveActionOutcome
+    ) -> some View {
+        modifier(DirectiveActionViewModifier(
+            id: id, title: title, synonyms: synonyms, parameter: parameter,
+            safety: safety, execution: execution, isReadOnlyCheck: isReadOnlyCheck,
+            guardKey: guardKey, currentValue: currentValue, perform: perform
+        ))
+    }
+
+    /// Convenience modifier for simple trigger buttons with automatic confirmation summary.
+    func directiveTrigger(
+        _ id: String,
+        title: String? = nil,
+        synonyms: [String] = [],
+        safety: DirectiveSafetyTier = .immediate,
+        perform: @escaping @MainActor () -> Void
+    ) -> some View {
+        directiveAction(id, title: title, synonyms: synonyms, parameter: .trigger, safety: safety) { _ in
+            perform()
+            return DirectiveActionOutcome(spokenSummary: title ?? id)
+        }
+    }
+
+    /// Convenience modifier binding any numeric control (Slider, Stepper, Dial) with automatic undo support.
+    func directiveControl(
+        _ id: String,
+        title: String? = nil,
+        synonyms: [String] = [],
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        step: Double = 1,
+        unit: String? = nil
+    ) -> some View {
+        directiveAction(
+            id,
+            title: title,
+            synonyms: synonyms,
+            parameter: .numeric(range: range, step: step, unit: unit),
+            currentValue: { .number(value.wrappedValue) }
+        ) { inv in
+            let prev = value.wrappedValue
+            var next = prev
+            switch inv.value {
+            case .number(let n): next = n
+            case .delta(let d): next = prev + Double(d) * step
+            default: break
+            }
+            let clamped = min(max(next, range.lowerBound), range.upperBound)
+            value.wrappedValue = clamped
+            let unitSuffix = unit.map { " \($0)" } ?? ""
+            return DirectiveActionOutcome(
+                spokenSummary: "\(title ?? id) \(DirectiveValue.number(clamped))\(unitSuffix)",
+                previousValue: .number(prev),
+                appliedValue: .number(clamped),
+                clamped: clamped != next
+            )
+        }
+    }
+}
+
+private struct DirectiveActionViewModifier: ViewModifier {
+    @Environment(\.directiveEngine) private var engine
+    @Environment(\.directiveScope) private var scope
+
+    let id: String
+    let title: String?
+    let synonyms: [String]
+    let parameter: DirectiveParameterKind
+    let safety: DirectiveSafetyTier
+    let execution: DirectiveExecutionPolicy
+    let isReadOnlyCheck: Bool
+    let guardKey: String?
+    let currentValue: (@MainActor () -> DirectiveValue)?
+    let perform: @MainActor (DirectiveInvocation) async throws -> DirectiveActionOutcome
+
+    @State private var registeredEngine: DirectiveEngine?
+    @State private var registeredID: String?
+    @State private var registeredScope: String?
+    @State private var registrationToken: UUID?
+
+    private var registrationIdentity: String {
+        "\(engine.map { ObjectIdentifier($0).hashValue } ?? 0)|\(id)|\(scope ?? "")"
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { reconcile() }
+            .onChange(of: registrationIdentity) { _, _ in reconcile() }
+            .onDisappear { unregisterCurrent() }
+    }
+
+    private func reconcile() {
+        unregisterCurrent()
+        guard let engine else { return }
+        let descriptor = DirectiveActionDescriptor(
+            id: id, scope: scope, title: title, synonyms: synonyms,
+            parameter: parameter, safety: safety, execution: execution,
+            isReadOnlyCheck: isReadOnlyCheck, guardKey: guardKey
+        )
+        let token = engine.registry.register(descriptor, currentValue: currentValue, handler: perform)
+        registeredEngine = engine
+        registeredID = id
+        registeredScope = scope
+        registrationToken = token
+    }
+
+    private func unregisterCurrent() {
+        if let prevEngine = registeredEngine, let prevID = registeredID {
+            prevEngine.registry.unregister(id: prevID, scope: registeredScope, token: registrationToken)
+        }
+        registeredEngine = nil
+        registeredID = nil
+        registeredScope = nil
+        registrationToken = nil
+    }
+}
