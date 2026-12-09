@@ -1,20 +1,22 @@
-<p align="left">
-  <img src="assets/directivekit-icon.svg" alt="DirectiveKit icon" width="72" height="72" />
+<p align="center">
+  <img src="assets/readme/mark.svg" alt="DirectiveKit icon" width="84" height="84">
 </p>
 
-# DirectiveKit
+<h1 align="center">DirectiveKit</h1>
 
-**Real-time voice commands and action pipelining for SwiftUI apps and connected Apple-ecosystem hardware.**
+<p align="center">
+  A Swift SDK that turns speech into typed intents and runs them through a deterministic pipeline.
+</p>
 
-Drop one modifier onto any SwiftUI view—or register any hardware controller—and your app responds to fast, natural, chained, and mid-sentence-corrected speech with deterministic undo memory, parallel/sequential dependency planning, and pluggable on-device (`FoundationModels`) or cloud (`OpenAI Realtime`) reasoning.
+<p align="center">
+  <img src="assets/readme/sentences.svg" width="560" alt="Three sentences spoken to a room with dimmable lights and blinds. “Lights to 20… no wait, 80”: the lights go straight to 80, and 20 is never applied. “Blinds to 0, lights to 30, then movie night”: blinds and lights move together, then the lights dim to 15. “Go back”: the lights return to 30.">
+</p>
 
-Zero third-party dependencies · Swift 6 strict concurrency · iOS 18+ · macOS 14+ · Part of [Pranali](https://pranali.io)
+<p align="center">
+  <sub>Swift 6 · iOS 18+ · macOS 14+ · no dependencies · part of <a href="https://pranali.io">Pranali</a></sub>
+</p>
 
----
-
-## Installation (Swift Package Manager)
-
-Add DirectiveKit to your `Package.swift`:
+## Install
 
 ```swift
 dependencies: [
@@ -22,11 +24,9 @@ dependencies: [
 ]
 ```
 
-Then add `"DirectiveKit"` to your target's dependencies, or in Xcode choose **File → Add Package Dependencies…** and enter `https://github.com/pranali-io/DirectiveKit.git`.
+Add `"DirectiveKit"` to your target's dependencies. In Xcode: **File → Add Package Dependencies…** and paste the URL.
 
----
-
-## Quick Start (3 Lines in SwiftUI)
+## Use
 
 ```swift
 import SwiftUI
@@ -39,7 +39,15 @@ struct DimmerView: View {
     var body: some View {
         VStack(spacing: 16) {
             Slider(value: $brightness, in: 0...100, step: 10)
-                .directiveControl("lights.brightness", title: "Brightness", synonyms: ["dimmer"], value: $brightness, range: 0...100, step: 10, unit: "%")
+                .directiveControl(
+                    "lights.brightness",
+                    title: "Brightness",
+                    synonyms: ["dimmer"],
+                    value: $brightness,
+                    range: 0...100,
+                    step: 10,
+                    unit: "%"
+                )
                 .directiveScope("living_room")
 
             Button(engine.speech.isListening ? "Stop Listening" : "Push to Cue") {
@@ -57,58 +65,44 @@ struct DimmerView: View {
 }
 ```
 
-> **Host App Permissions:** Add `NSMicrophoneUsageDescription` and `NSSpeechRecognitionUsageDescription` to your host app's `Info.plist` before calling `engine.speech.start()`.
+The host app needs `NSMicrophoneUsageDescription` and `NSSpeechRecognitionUsageDescription` in its `Info.plist` before `engine.speech.start()`.
 
-Now press **Push to Cue** and speak:
-- *"Set brightness to 20… no wait, 80."* → mid-sentence override skips `20` and jumps straight to `80%`.
-- *"Movie night."* → Layer 2 lexicon maps directly to `15%`.
-- *"Go back to the previous setting."* → `DirectiveMemory` restores `80%`.
+Press **Push to Cue** and speak:
 
----
+| Say | What happens |
+| --- | --- |
+| “Set brightness to 20… no wait, 80.” | Brightness goes straight to 80%. The 20 is never sent. |
+| “Movie night.” | The smart-home lexicon maps the phrase to 15%. |
+| “Go back.” | `DirectiveMemory` restores 80%. |
 
-## Three-Layer Architecture
+## Waves and lanes
 
-```
-Spoken Utterance (AirPods / Mic / Brief Dictation)
-        │
-        ▼
-┌──────────────────────────────────────────────────────────┐
-│ Layer 3 · Pluggable Brains (DirectiveBrain)                 │
-│  • AppleFoundationBrain (iOS/macOS 26+ offline, 0 keys)  │
-│  • OpenAIRealtimeBrain  (wss://.../realtime via Keychain)│
-│  • DeterministicDirectiveBrain (offline <1 ms fallback)     │
-└──────────────────────────────────────────────────────────┘
-        │
-        ▼
-┌──────────────────────────────────────────────────────────┐
-│ Layer 2 · Domain Lexicons & User Heuristics              │
-│  • Built-in presets (.universal, .setProduction,         │
-│    .smartHome) + custom DirectiveHeuristicRule + user aliases│
-└──────────────────────────────────────────────────────────┘
-        │
-        ▼
-┌──────────────────────────────────────────────────────────┐
-│ Layer 1 · Canonical Capability Graph & Pipeline          │
-│  • DirectiveRegistry (.directiveAction / .directiveControl)       │
-│  • DirectivePipeline (parallel waves + serial hardware lanes│
-│    + mid-speech coalescing + safety tier guards)         │
-│  • DirectiveMemory (per-action undo + "back to one" marks)  │
-│  • DirectiveBriefPlanner (multi-item dictation checklists)  │
-└──────────────────────────────────────────────────────────┘
-```
+<p align="center">
+  <img src="assets/readme/waves.svg" width="560" alt="The sentence “on A1 ISO 2000 and on FX30 ISO 4000 and on A1 f/7.1” planned as two waves. Wave 1 sets ISO on both cameras at once. Wave 2 sets the A1 aperture, which waits because it shares the A1 lane.">
+</p>
 
-## Key Features
+Commands for different hardware run together. Commands that share a lane, declared with `.serial(lane:)`, run one at a time in the order spoken. Above, the aperture change waits for the A1's lane without anyone saying “then”.
 
-- **Declarative SwiftUI Modifiers with Smart Defaults:** `.directiveAction(...)`, `.directiveTrigger(...)`, `.directiveControl(...)`, and ambient `.directiveScope(...)`. Views auto-register on appear and clean up on disappear.
-- **Parallel + Sequential Wave Planner:** Independent devices/axes execute concurrently (`TaskGroup`), while same-lane hardware queues (`.serial(lane: "usb-cam-a1")`) stay strictly serialized.
-- **Mid-Sentence Override & Coalescing:** Corrections like *"f/2.8, no wait f/4"* cancel superseded targets before they hit hardware.
-- **Stateful Memory & Checkpoints:** Automatic `previousValue` capture enables *"undo"*, *"go back to the previous aperture"*, and named scene snapshots (*"back to one"*).
-- **Safety Tiering:** `.immediate`, `.confirm`, and `.guarded` (opt-in only for high-impact actions like stopping a live recording or unlocking a door).
-- **Dictation Brief Mode:** Speak a multi-item brief on the go; `DirectiveBriefPlanner` splits read-only **Checks** from **Actions** into a runnable pre-flight checklist.
-- **Offline First, Cloud Ready:** Uses Apple's on-device `FoundationModels` + `Speech` by default (zero API keys, works in Airplane Mode), with a pluggable `OpenAIRealtimeBrain` backed by `DirectiveKeychainStore` (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`).
+## Layers
+
+| | Layer | Types |
+| :-: | --- | --- |
+| 3 | **Brain.** Turns a sentence into commands. Offline rules answer first; a model is asked only when the rules find nothing. | `DeterministicDirectiveBrain`<br>`AppleFoundationBrain` (on device, iOS and macOS 26+, no keys)<br>`OpenAIRealtimeBrain` (key kept in the Keychain) |
+| 2 | **Lexicon.** Phrases that stand for commands. | `.universal`, `.setProduction`, `.smartHome`<br>`DirectiveHeuristicRule`, user aliases |
+| 1 | **Pipeline.** What runs, in what order, and how to take it back. | `DirectiveRegistry`, `DirectivePipeline`<br>`DirectiveMemory`, `DirectiveBriefPlanner` |
+
+## What it handles
+
+- **SwiftUI modifiers.** `.directiveAction`, `.directiveTrigger`, `.directiveControl` and an ambient `.directiveScope`. Views register on appear and clean up on disappear.
+- **Waves and lanes.** Independent targets run concurrently in a `TaskGroup`. `.serial(lane: "usb-cam-a1")` keeps one device's commands in order.
+- **Corrections.** “f/2.8, no wait f/4” cancels the superseded value before it reaches hardware.
+- **Memory.** Each action records its previous value, so “undo” and “go back to the previous aperture” work. Named marks restore a whole scene: “back to one”.
+- **Safety tiers.** `.immediate`, `.confirm` and `.guarded`. A guarded action, such as stopping a live recording or unlocking a door, stays off for voice until the app opts in.
+- **Brief mode.** Dictate several items at once. `DirectiveBriefPlanner` separates read-only checks from actions and returns a checklist you can run.
+- **Offline first.** Apple's on-device `FoundationModels` and `Speech` by default: no API keys, works in Airplane Mode. `OpenAIRealtimeBrain` is optional; `DirectiveKeychainStore` keeps its key with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`.
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
 
 Built by [Pranali](https://pranali.io).

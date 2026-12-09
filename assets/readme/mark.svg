@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100" role="img" aria-label="DirectiveKit">
+<style>.edge{fill:none;stroke:transparent}@media (prefers-color-scheme:dark){.edge{stroke:#3a3d42}}</style>
+<rect width="100" height="100" rx="22" fill="#000"/>
+<circle cx="21" cy="51" r="6.8" fill="#fff"/><path d="M32 38 Q46 51 32 64 M44 28 Q69 51 44 74" fill="none" stroke="#fff" stroke-width="7.3" stroke-linejoin="round"/><path d="M56 17 L72 33 V43 H84 M56 85 L72 69 V59 H84" fill="none" stroke="#fff" stroke-width="7.3" stroke-linejoin="round"/>
+<rect class="edge" x=".5" y=".5" width="99" height="99" rx="21.5"/>
+</svg>
