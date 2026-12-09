@@ -5,28 +5,28 @@
 <h1 align="center">DirectiveKit</h1>
 
 <p align="center">
-  A Swift SDK. Your views register the controls they own; one spoken sentence becomes typed commands for them.
+  A Swift SDK. Your app registers its controls, from SwiftUI views or from its own store; one spoken sentence becomes typed commands for them.
 </p>
 
 <p align="center">
-  <img src="assets/readme/apps.svg" width="560" alt="Three apps answer spoken sentences on their own screens. A forecast’s region, week and measure change together. A phone opens the next patient’s chart, then her A1c trend. A deal moves to pending with its inspection booked, and a message to the buyers waits for a finger to press Send. The sentences are in the table below.">
+  <img src="assets/readme/apps.svg" width="560" alt="Three phone apps each carry out one long spoken sentence on their own screens. A forecast opens, three of its controls change in one wave, and the app saves it as Plan B. A patient’s chart opens, then its orders; two orders and a switch are set in one wave, and the request to sign is refused. A property deal opens, three of its fields are set in one wave, and telling the buyers waits for a finger to press Send. The sentences are in the table below.">
 </p>
 
 <p align="center">
   <sub>v0.1 · Swift 6 · iOS 18+ · macOS 14+ · no dependencies · part of <a href="https://pranali.io">Pranali</a></sub>
 </p>
 
-DirectiveKit adds no chat pane and holds no conversation. The answer to a sentence is the app's own screen changing; a short spoken confirmation is on by default and can be turned off. One sentence can stand for several presses, and the speaker does not have to find each control first.
+DirectiveKit adds no chat pane and holds no conversation. A sentence runs your own handlers, so the answer is the app's own screen changing; a short spoken readout of what was done is on by default and can be turned off. When the controls are registered ahead of the screens that show them, one sentence can cross several screens and stand for several presses, and the speaker does not have to find each control first.
 
 | Say | What the app does |
 | --- | --- |
-| “West, week 37… no wait, 38, by amount.” | Sets region, week and measure in one wave. The 37 is dropped before any handler runs. |
-| “Pin it to the board.” “Undo that.” | Undo takes back the pin and leaves the three filters. |
-| “Next patient, then her A1c trend.” | Two commands in order: the trend waits for the chart. Each handler does its own navigating. Both are read-only checks, so nothing is recorded for undo. |
-| “12 Oak to pending, inspection Fri at ten.” | Moves the deal and books the inspection in one wave. The second clause keeps the deal named in the first. |
-| “Notify the buyers.” | Still 12 Oak, the deal in focus. A `.confirm` action: the result is `.confirmationRequired` and its handler does not run until the app calls `confirmPending`. |
+| “Open the West forecast, then week 38, by amount, growth up 2, then save as Plan B.” | Three waves: the opening clause, then one more at each “then”. The first opens the forecast. The second sets the week, sets the measure (“by amount” is a rule in the app's own lexicon) and steps growth from 4% to 6%: “up 2” arrives as `.delta(2)`, not as a number to set. The third saves: a text control is handed its clause, `save as plan b`, and the app takes the name from it. |
+| “Next patient, then orders, then A1c, lipids, fasting, then sign.” | Four waves across three screens. A wave starts after the one before it has finished, so Orders opens after the chart, and the three order handlers find Orders open. Sign is `.guarded`: with the guard off the result is `.blockedBySafety`, its handler does not run and the orders stay unsigned. After the app turns the guard on, saying “sign” again signs. |
+| “Open 12 Oak, then pending, earnest 5000, closing June 6, then notify the buyers.” | The deal is named once. The open handler calls `setFocusScope("12 Oak")`; the four commands after it carry no scope and resolve to that focus. Notify is `.confirm`: the result is `.confirmationRequired`, and its handler does not run until the app calls `confirmPending`. |
 
-[`ReadmeFigureTests.swift`](Tests/DirectiveKitTests/ReadmeFigureTests.swift) runs each sentence through the offline rules brain and the pipeline, against plain registered handlers. It checks the plan, the waves and the state afterwards. It does not drive a screen: what a handler shows is the app's own code.
+In the figure, the island at the top of each phone shows the app listening, then one dash for each wave. A dash that pulses is the app waiting for a person: the pipeline has already returned `.confirmationRequired`, and the handler runs when the app calls `confirmPending`. A clause is underlined once it has been understood and, where it names a row on screen, that row is marked, while the sentence is still being said: `engine.speech.onPartialUtterance` hands the app the words so far, and the app can pass them to the brain's `interpret` to read a plan, which runs nothing. Handlers run only when the complete sentence is processed. The island, the marks and the finger are these apps' own drawing, not something the SDK renders.
+
+[`ReadmeFigureTests.swift`](Tests/DirectiveKitTests/ReadmeFigureTests.swift) runs each sentence through the offline rules brain and the pipeline, against plain registered handlers and the two small lexicons the forecast and the deals use. The tests assert command ids, wave grouping, result statuses and the state afterwards. The forecast test also reads plans from two parts of its sentence and counts that no handler ran; the deal test reads one from “Open 12 Oak” and checks that the deal is still closed. Each app in them registers its controls from a store before any sentence is planned, which is what lets a clause name a control whose screen is not open yet; the earlier handlers open the forecast, the chart or the deal, and the later ones use that state. The tests do not drive a screen or the microphone.
 
 ## Install
 
@@ -94,37 +94,38 @@ The host app needs `NSMicrophoneUsageDescription` and `NSSpeechRecognitionUsageD
 Press **Speak** and say “West, week 37… no wait, 38.” The picker and the slider change in the same wave, and the slider is set once, to 38. Say “week 30”, then “undo that”, and the week returns to 38.
 
 - A control answers to its title, the last part of its id, or a synonym, so `forecast.week` hears “week”. A lexicon rule covers what people say instead, such as “West” on its own.
-- `spokenSummary` is the short confirmation the engine can speak back. Set `engine.feedback.whisperEnabled = false` for silence.
+- `spokenSummary` is the short readout the engine can speak back. Set `engine.feedback.whisperEnabled = false` for silence.
 - `engine.process(utterance:)` takes any `String`: typed text, your own speech-to-text and tests use the same path as the microphone.
 - The modifiers are SwiftUI. `DirectiveRegistry` and `DirectivePipeline` underneath are plain `@MainActor` classes you can call from UIKit or AppKit.
-- A view registers its controls when it appears and removes them when it goes. To let a sentence reach a screen that is not open, register that action on a view that stays mounted, such as the root, and navigate in its handler.
+- A view registers its controls when it appears and removes them when it goes. To let a sentence reach a screen that is not open, register the action where it outlives that screen: on a view that stays mounted, or from your own store with `engine.registry.register`. Its handler changes your state; your navigation follows.
 
 ## Waves and lanes
 
 <p align="center">
-  <img src="assets/readme/waves.svg" width="560" alt="The sentence “on A1 ISO 2000 and on FX30 ISO 4000 and on A1 f/7.1” planned as two waves. Wave 1 sets ISO on both cameras at once. Wave 2 sets the A1 aperture, which waits because it shares the A1 lane.">
+  <img src="assets/readme/waves.svg" width="560" alt="The sentence “on A1 ISO 2000 and on FX30 ISO 4000 and on A1 f/7.1” planned as two waves. Both ISO commands are scheduled in wave 1. Wave 2 sets the A1 aperture, which waits because it shares the A1 lane.">
 </p>
 
-Commands on independent targets run in the same wave. Handlers run on the main actor, so within a wave they interleave at their `await`s; they do not run on separate threads. Commands that share a lane, declared with `.serial(lane:)`, run one at a time in the order spoken. Above, the aperture change waits for the A1's lane without anyone saying “then”.
+Commands that nothing orders, neither a “then” nor a shared lane, are scheduled in the same wave. Handlers run on the main actor, so within a wave they interleave only where they `await`; they do not run on separate threads. Commands that share a lane, declared with `.serial(lane:)`, run one at a time in the order spoken. Above, the aperture change waits for the A1's lane without anyone saying “then”.
 
 ## Layers
 
 | | Layer | Types |
 | :-: | --- | --- |
-| 3 | **Brain.** Turns a sentence into commands. Offline rules answer first. A model is asked only when the rules find no command at all; a partly matched sentence runs as matched. | `DeterministicDirectiveBrain`<br>`AppleFoundationBrain` (on device, iOS and macOS 26+, no keys)<br>`OpenAIRealtimeBrain` (key kept in the Keychain) |
+| 3 | **Brain.** Turns a sentence into commands. Offline rules answer first. If they return any command, that plan is kept; only an empty plan falls back to a model, when one is configured. | `DeterministicDirectiveBrain`<br>`AppleFoundationBrain` (on device, iOS and macOS 26+, no keys)<br>`OpenAIRealtimeBrain` (key kept in the Keychain) |
 | 2 | **Lexicon.** Phrases that stand for commands: the built-in sets, your product's own, and aliases a user adds. | `.universal`, `.setProduction`, `.smartHome`<br>`DirectiveLexicon`, `DirectiveHeuristicRule` |
 | 1 | **Pipeline.** What runs, in what order, and how to take it back. | `DirectiveRegistry`, `DirectivePipeline`<br>`DirectiveMemory`, `DirectiveBriefPlanner` |
 
 ## What it handles
 
-- **SwiftUI modifiers.** `.directiveAction`, `.directiveTrigger`, `.directiveControl` and an ambient `.directiveScope`. Views register on appear and clean up on disappear.
-- **Waves and lanes.** Independent targets share a wave. `.serial(lane: "usb-cam-a1")` keeps one device's commands in order, and “then” makes a step wait for the one before it.
-- **Scopes.** Name a target once (“on A1”, “12 Oak to…”) and the clauses after it keep that target. A command given a scope never falls back to a different one: if that target lacks the control, the result is `.notFound`. A command with no scope goes to the scope in focus, then to a control registered without one.
+- **SwiftUI modifiers.** `.directiveAction`, `.directiveTrigger`, `.directiveControl` and an ambient `.directiveScope`. Views register on appear and clean up on disappear, so a control registered by a view can be named only while that view is mounted.
+- **Waves and lanes.** Commands that nothing orders share a wave. `.serial(lane: "usb-cam-a1")` keeps one device's commands in order, and “then” makes a step wait for the wave before it.
+- **Scopes.** Two things carry a target. Within one stretch of a sentence, a target said once (“on A1, ISO 2000, f/4”) is kept by the clauses after it, until another target or a “then”. Across a “then”, a command with no scope resolves to the scope in focus (`registry.setFocusScope`), then to a control registered without a scope, then to the only registration of that action if there is just one. A command given a scope never lands on a different one: if that target lacks the control, the result is `.notFound`.
 - **Corrections.** “f/2.8, no wait f/4” drops the superseded value before any handler runs.
-- **Memory.** A change is recorded with its previous value, so “undo” takes back the last one: one action, not the whole wave. “Go back to the previous aperture” takes back that control's last change. Named marks restore a whole scene: “back to one”.
-- **Safety tiers.** `.immediate`, `.confirm` and `.guarded`. A confirm action waits in `pendingConfirmations` until the app calls `confirmPending`. A guarded action, such as stopping a live recording or unlocking a door, returns `.blockedBySafety` until the app opts in with `registry.setGuard`.
-- **Read-only checks.** An action marked `isReadOnlyCheck` looks something up or opens a screen. It leaves no undo record. `engine.dictateBrief(_:)` takes several dictated items and returns a `DirectiveBrief` with its `checks` and `actions` apart; `engine.briefPlanner.runActiveBrief()` runs it.
-- **Offline first.** The rules brain needs no network and no key. On iOS and macOS 26+, `AppleFoundationBrain` adds an on-device model for sentences the rules miss. Speech uses Apple's recognizer: on the device when it supports the language (`preferOnDevice`, on by default), through Apple's servers otherwise. `OpenAIRealtimeBrain` is optional; `DirectiveKeychainStore` keeps its key with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`.
+- **Memory.** A change is recorded when its previous value is known, returned by the handler or read from the control's `currentValue`, so “undo” takes back the last recorded change: one action, not the whole wave. “Go back to the previous aperture” takes back that control's last change. A named mark saves the controls that report a current value and puts them back, through the same safety tiers: “back to one”.
+- **Safety tiers.** `.immediate`, `.confirm` and `.guarded`. A confirm action waits in `pendingConfirmations` until the app calls `confirmPending`. A guarded action, such as stopping a live recording or unlocking a door, returns `.blockedBySafety` and skips its handler while its guard is off; once the app turns the guard on with `registry.setGuard`, later requests run.
+- **Read-only checks.** Mark a lookup or a navigation `isReadOnlyCheck` to keep it out of the undo history. The flag is a label; it does not stop a handler from changing state.
+- **Briefs.** `engine.dictateBrief(_:)` takes several dictated items and returns a `DirectiveBrief` with its `checks` and its `actions` apart; `engine.briefPlanner.runActiveBrief()` runs the checks, then the actions.
+- **Offline first.** The rules brain needs no network and no key. On iOS and macOS 26+, `AppleFoundationBrain` can use the on-device model, when it is available, for sentences the rules return nothing for. Speech uses Apple's recognizer: it is asked to stay on the device when it supports that for the language (`preferOnDevice`, on by default); otherwise where the audio goes is the recognizer's choice. `OpenAIRealtimeBrain` is optional; `DirectiveKeychainStore` keeps its key with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`.
 
 ## License
 
