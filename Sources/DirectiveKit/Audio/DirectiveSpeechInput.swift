@@ -132,11 +132,6 @@ import Speech
         guard !requireOnDevice || rec.supportsOnDeviceRecognition else {
             return reject(.onDeviceSpeechUnavailable, "On-device speech is unavailable. You can type a command.", sessionID: sessionID)
         }
-        guard !requireOnDevice || rec.supportsOnDeviceRecognition else {
-            authorizationSummary = "On-device speech is unavailable. You can type a command."
-            teardown(sessionID: sessionID, dispatch: false)
-            return false
-        }
         recognizer = rec
 
         let request = SFSpeechAudioBufferRecognitionRequest()
@@ -289,7 +284,7 @@ import Speech
         continuation?.resume(returning: dispatch ? finalTranscript : "")
     }
 
-    private func reject(_ reason: DirectiveDiagnostics.Reason, _ message: String, sessionID: UUID) -> Bool {
+    private func reject(_ reason: DirectiveDiagnosticReason, _ message: String, sessionID: UUID) -> Bool {
         DirectiveDiagnostics.record(reason)
         authorizationSummary = message
         teardown(sessionID: sessionID, dispatch: false)

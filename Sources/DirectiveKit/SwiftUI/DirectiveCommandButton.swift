@@ -158,7 +158,11 @@ public struct DirectiveCommandButton: View {
                 #if os(iOS)
                 if speechError == "Allow microphone and speech recognition in Settings",
                    let url = URL(string: UIApplication.openSettingsURLString) {
-                    Button("Open Settings") { openURL(url) }
+                    Button("Open Settings") {
+                        openURL(url) { accepted in
+                            if !accepted { DirectiveDiagnostics.record(.appSettingsOpenFailed) }
+                        }
+                    }
                 }
                 #endif
             }
@@ -223,11 +227,6 @@ public struct DirectiveCommandButton: View {
 
     private func openCapture() {
         guard !openingCapture else { return }
-        guard Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil,
-              Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") != nil else {
-            speechError = "Speech is unavailable in this build. You can type a command."
-            return
-        }
         speechError = nil
         openingCapture = true
         captureContext = engine.commandContext?()
