@@ -100,7 +100,7 @@ Press **Speak** and say “West, week 37… no wait, 38.” The picker and the s
 
 ## Ordered voice commands
 
-Use `DirectiveCommandButton(engine:suggestion:showSuggestionInToolbar:)` in a SwiftUI toolbar to offer an editable example, typed input, and tap-to-speak with an explicit finish. Register actions and navigation against the scene's existing state. Use a different engine for each independently controlled scene. `commandContext` can identify the active document or device so a run and its pending confirmation will stop if that target changes.
+Use `DirectiveCommandButton(engine:suggestion:showSuggestionInToolbar:)` in a SwiftUI toolbar to offer an editable example, typed input, and tap-to-speak with an explicit finish. The toolbar requires on-device speech and keeps typed input available. Register actions and navigation against the scene's existing state. Use a different engine for each independently controlled scene. `commandContext` can identify the active document or device so a run and its pending confirmation will stop if that target changes.
 
 The command button uses the deterministic ordered journey. A supported prefix can complete. An unknown clause, failed or clamped action, or required confirmation stops subsequent work and leaves a report. Confirm applies only to that step. A new request can pick up the remaining work. In ordinary mode a short pause separates steps. “ASAP” or “right now” skips the pause and retains the same checks. Set `engine.commandJourneyEnabled = true` if existing callers of `process(utterance:)` should also use the ordered journey. The wave pipeline remains available through `DirectivePipeline.execute(_:)`.
 

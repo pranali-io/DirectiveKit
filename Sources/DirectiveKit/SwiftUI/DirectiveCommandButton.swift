@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// A single toolbar entry point for speaking, typing and reviewing an ordered command.
 public struct DirectiveCommandButton: View {
@@ -6,6 +9,7 @@ public struct DirectiveCommandButton: View {
     private let suggestion: String?
     private let showSuggestionInToolbar: Bool
 
+    @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var presented = false
@@ -151,6 +155,12 @@ public struct DirectiveCommandButton: View {
 
             if let speechError {
                 Text(speechError).font(.footnote).foregroundStyle(.secondary)
+                #if os(iOS)
+                if speechError == "Allow microphone and speech recognition in Settings",
+                   let url = URL(string: UIApplication.openSettingsURLString) {
+                    Button("Open Settings") { openURL(url) }
+                }
+                #endif
             }
             if let progress = engine.commandProgress {
                 report(progress)
@@ -224,7 +234,7 @@ public struct DirectiveCommandButton: View {
         engine.speech.automaticallyFinishesOnSilence = false
         Task { @MainActor in
             defer { openingCapture = false }
-            let started = await engine.speech.start()
+            let started = await engine.speech.start(requireOnDevice: true)
             if !started, presented {
                 speechError = engine.speech.authorizationSummary
             }

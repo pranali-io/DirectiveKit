@@ -132,6 +132,11 @@ import Speech
         guard !requireOnDevice || rec.supportsOnDeviceRecognition else {
             return reject(.onDeviceSpeechUnavailable, "On-device speech is unavailable. You can type a command.", sessionID: sessionID)
         }
+        guard !requireOnDevice || rec.supportsOnDeviceRecognition else {
+            authorizationSummary = "On-device speech is unavailable. You can type a command."
+            teardown(sessionID: sessionID, dispatch: false)
+            return false
+        }
         recognizer = rec
 
         let request = SFSpeechAudioBufferRecognitionRequest()
