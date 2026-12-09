@@ -2,11 +2,12 @@ import Foundation
 import Testing
 @testable import DirectiveKit
 
-// The README's first figure draws three apps, each carrying out one long sentence across several
-// screens. Each sentence is run here, through the offline rules brain, against controls registered
+// The README's first figure draws two apps, a forecast and a patient's orders, each carrying out
+// one long sentence across several screens. Each sentence is run here, through the offline rules brain, against controls registered
 // the way those apps would register them: by the app's store, which outlives any one screen, so a
 // sentence can reach a screen that is not open yet. If a test here changes, the figure in
-// docs/diagrams/apps.mjs changes with it.
+// docs/diagrams/apps.mjs changes with it. The third app here, a deal board, is not drawn: it covers
+// a target named once and kept by the focus scope, and an action that waits for confirmation.
 
 // MARK: - A forecast
 
