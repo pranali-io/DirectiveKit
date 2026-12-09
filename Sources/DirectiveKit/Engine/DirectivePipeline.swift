@@ -228,18 +228,96 @@ import Observation
         return results
     }
 
-    public func confirmPending(_ confirmationID: UUID) async -> DirectiveExecutionResult? {
+    /// Executes the ordered plan using the same registered handlers and safety gates as wave execution.
+    /// Captures scoped target identity before the first effect and rechecks it before every dispatch.
+    @discardableResult
+    public func executeJourney(
+        _ plan: DirectivePlan,
+        pace: DirectiveJourneyPace = .guided,
+        isContextCurrent: @MainActor () -> Bool = { true },
+        onProgress: @MainActor (DirectiveJourneyProgress) -> Void = { _ in }
+    ) async -> [DirectiveExecutionResult] {
+        // Bind targets at submission, even if another run is already in progress.
+        let commands = plan.commands.flatMap { command -> [DirectiveCommand] in
+            guard command.scope == "*", !command.isUndo, command.checkpointName == nil else { return [command] }
+            let scopes = registry.resolveAllScopes(actionID: command.actionID)
+            return scopes.isEmpty ? [command] : scopes.map {
+                DirectiveCommand(actionID: command.actionID, scope: $0.descriptor.scope, value: command.value, sourceClause: command.sourceClause)
+            }
+        }
+        let entries = commands.map { registry.resolve(actionID: $0.actionID, scope: $0.scope) }
+
+        await acquireScheduler()
+        defer { releaseScheduler() }
+        var results: [DirectiveExecutionResult] = []
+        func report(_ active: String? = nil) {
+            onProgress(DirectiveJourneyProgress(totalSteps: commands.count, activeStep: active, results: results))
+        }
+
+        for (index, command) in commands.enumerated() {
+            guard !Task.isCancelled else { break }
+            if index > 0 && pace == .guided {
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { break }
+            }
+            guard !Task.isCancelled else { break }
+
+            let entry = entries[index]
+            let current = registry.resolve(actionID: command.actionID, scope: command.scope)
+            let blocker: String?
+            if !isContextCurrent() || entry?.token != current?.token {
+                blocker = "The original target changed"
+            } else if command.actionID == DirectiveJourney.unresolvedAction {
+                blocker = "Couldn’t match “\(command.value)”"
+            } else if command.isUndo || command.checkpointName != nil {
+                blocker = "Use the app’s undo or restore control"
+            } else if entry == nil {
+                blocker = "This control is unavailable"
+            } else if command.value == .none, let parameter = entry?.descriptor.parameter, parameter != .trigger {
+                blocker = "Specify a value for \(entry?.descriptor.title ?? "this control")"
+            } else {
+                blocker = nil
+            }
+
+            let result: DirectiveExecutionResult
+            if let blocker {
+                result = DirectiveExecutionResult(command: command, status: .notFound, spokenSummary: blocker, waveIndex: index)
+            } else {
+                report(entry?.descriptor.title)
+                result = await runSingle(command, utterance: command.sourceClause ?? plan.utterance, waveIndex: index)
+            }
+            results.append(result)
+            report()
+            guard result.status == .executed else { break }
+        }
+
+        lastResults = results
+        if Task.isCancelled {
+            for step in results where step.status == .confirmationRequired {
+                dismissPendingConfirmation(step.command.id)
+            }
+        }
+        return results
+    }
+
+    public func dismissPendingConfirmation(_ id: UUID) {
+        pendingConfirmations.removeAll { $0.id == id }
+    }
+
+    public func confirmPending(
+        _ confirmationID: UUID, isContextCurrent: @MainActor () -> Bool = { true }
+    ) async -> DirectiveExecutionResult? {
         await acquireScheduler()
         defer { releaseScheduler() }
 
         guard let idx = pendingConfirmations.firstIndex(where: { $0.id == confirmationID }) else { return nil }
         let pending = pendingConfirmations.remove(at: idx)
         // Verify original registration still exists with the exact token bound at request time
-        guard let entry = registry.resolve(actionID: pending.command.actionID, scope: pending.targetScope),
+        guard !Task.isCancelled, isContextCurrent(),
+              let entry = registry.resolve(actionID: pending.command.actionID, scope: pending.targetScope),
               entry.token == pending.registrationToken else {
             return DirectiveExecutionResult(command: pending.command, status: .notFound, spokenSummary: "Original target changed", waveIndex: 0)
         }
-        return await executeEntry(entry, command: pending.command, value: pending.command.value, utterance: "confirmed", waveIndex: 0, recordMemory: true)
+        return await executeEntry(entry, command: pending.command, value: pending.command.value, utterance: pending.command.sourceClause ?? "confirmed", waveIndex: 0, recordMemory: true)
     }
 
     private func checkSafety(for entry: DirectiveRegistry.Entry, command: DirectiveCommand, waveIndex: Int, bypassConfirm: Bool) -> DirectiveExecutionResult? {

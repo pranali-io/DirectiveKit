@@ -195,6 +195,7 @@ public struct DirectiveCommand: Identifiable, Equatable, Sendable {
     public let actionID: String
     public let scope: String?
     public let value: DirectiveValue
+    public let sourceClause: String?
     /// If true, forces a wave barrier before this command runs ("... then check battery").
     public let waitForPrevious: Bool
     /// If true, reverts the previous value recorded in DirectiveMemory for (actionID, scope).
@@ -214,12 +215,14 @@ public struct DirectiveCommand: Identifiable, Equatable, Sendable {
         value: DirectiveValue = .none,
         waitForPrevious: Bool = false,
         isUndo: Bool = false,
-        checkpointName: String? = nil
+        checkpointName: String? = nil,
+        sourceClause: String? = nil
     ) {
         self.id = id
         self.actionID = actionID
         self.scope = scope
         self.value = value
+        self.sourceClause = sourceClause
         self.waitForPrevious = waitForPrevious
         self.isUndo = isUndo
         self.checkpointName = checkpointName
