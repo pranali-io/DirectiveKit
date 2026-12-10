@@ -13,6 +13,7 @@ import Observation
     public private(set) var showsPermissionGuide = false
     public private(set) var message: String?
     public private(set) var offersSettings = false
+    var opensDictationSettings = false
     public private(set) var showsResults = false
     public var draft = ""
 
@@ -309,29 +310,40 @@ import Observation
             }
         case .renewWakeMonitor:
             stopCapture()
-            reconsiderWake(cooldown: false)
+            reconsiderWake()
         case .interrupted:
             let wasTakingCommand = phase == .listening
             stopCapture()
             if wasTakingCommand { showTyping(message: "Listening interrupted") }
             else { reconsiderWake() }
+        case .failed(let failure):
+            let wasMonitor = phase == .armed || phase == .arming
+            stopCapture()
+            captureIssue = true
+            guard !wasMonitor else { return }
+            #if os(macOS)
+            if failure == .dictationDisabled {
+                showTyping(message: "Turn on Dictation in Keyboard settings", settings: true)
+                opensDictationSettings = true
+                return
+            }
+            #endif
+            showTyping(message: "On-device speech is unavailable")
         }
     }
 
-    private func reconsiderWake(cooldown: Bool = true) {
+    private func reconsiderWake() {
         rearmTask?.cancel()
         rearmTask = nil
         guard wakeEnabled, canCapture, !captureIssue, phase == .idle, !showsPermissionGuide,
               engine?.speech.commandPermission == .authorized else { return }
         rearmTask = Task { [weak self] in
-            if cooldown {
-                do {
-                    while self?.engine?.feedback.isSpeaking == true {
-                        try await Task.sleep(for: .milliseconds(150))
-                    }
-                    try await Task.sleep(for: .seconds(2))
-                } catch { return }
-            }
+            do {
+                while self?.engine?.feedback.isSpeaking == true {
+                    try await Task.sleep(for: .milliseconds(150))
+                }
+                try await Task.sleep(for: .seconds(2))
+            } catch { return }
             guard let self, !Task.isCancelled, self.wakeEnabled, self.phase == .idle else { return }
             self.rearmTask = nil
             self.startCapture(wake: true)
@@ -386,6 +398,7 @@ import Observation
         showsResults = false
         message = nil
         offersSettings = false
+        opensDictationSettings = false
     }
 
     private func expireFeedback() {

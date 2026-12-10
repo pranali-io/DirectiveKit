@@ -226,7 +226,9 @@ public struct DirectiveCommandFeedback: View {
         #if os(iOS)
         let destination = UIApplication.openSettingsURLString
         #else
-        let destination = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
+        let destination = engine.voiceSession.opensDictationSettings ?
+            "x-apple.systempreferences:com.apple.Keyboard-Settings.extension" :
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
         #endif
         guard let url = URL(string: destination) else { return }
         openURL(url) { opened in

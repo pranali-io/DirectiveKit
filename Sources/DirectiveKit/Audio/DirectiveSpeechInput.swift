@@ -54,6 +54,11 @@ enum DirectiveCaptureEvent {
     case finished(text: String, mayExecute: Bool)
     case renewWakeMonitor
     case interrupted
+    case failed(DirectiveCaptureFailure)
+}
+
+enum DirectiveCaptureFailure: Sendable {
+    case dictationDisabled, noSpeech, unavailable
 }
 
 /// Live microphone / AirPods speech recognizer supporting Push-to-Talk, Wake-Word Armed,
@@ -271,11 +276,11 @@ enum DirectiveCaptureEvent {
         recognitionTask = rec.recognitionTask(with: request) { [weak self] result, error in
             let text = result?.bestTranscription.formattedString
             let isFinal = result?.isFinal == true
-            let hasError = error != nil
+            let failure = error.map(Self.classifyCommandFailure)
             Task { @MainActor [weak self] in
                 guard let self, self.activeSessionID == sessionID else { return }
                 if self.commandEvent != nil {
-                    self.receiveCommandResult(text, isFinal: isFinal, hasError: hasError, sessionID: sessionID)
+                    self.receiveCommandResult(text, isFinal: isFinal, failure: failure, sessionID: sessionID)
                     return
                 }
                 if let text {
@@ -285,8 +290,8 @@ enum DirectiveCaptureEvent {
                         self.armSilenceFinalize(sessionID: sessionID)
                     }
                 }
-                if isFinal || hasError {
-                    if hasError {
+                if isFinal || failure != nil {
+                    if failure != nil {
                         DirectiveTelemetry.shared.emit(.fault(stage: "speech_recognition_task", errorCode: "directive_speech_failed", brainKind: nil))
                         DirectiveDiagnostics.record(.transcriptionFailed)
                         if text == nil { self.authorizationSummary = "Speech recognition ended" }
@@ -343,7 +348,7 @@ enum DirectiveCaptureEvent {
         #endif
     }
 
-    private func receiveCommandResult(_ text: String?, isFinal: Bool, hasError: Bool, sessionID: UUID) {
+    private func receiveCommandResult(_ text: String?, isFinal: Bool, failure: DirectiveCaptureFailure?, sessionID: UUID) {
         if let text {
             commandTranscript = text
             if wakeMonitor, !wakeDetected, DirectiveSpeechEndpoint.commandAfterWakePhrase(text) != nil {
@@ -358,13 +363,30 @@ enum DirectiveCaptureEvent {
                 commandEndpoint.heardTranscript(textForCommand ?? "", at: commandStarted.duration(to: .now))
             }
         }
-        guard isFinal || hasError else { return }
+        guard isFinal || failure != nil else { return }
+        if let failure, !isFinal, failure != .noSpeech {
+            DirectiveDiagnostics.record(.transcriptionFailed)
+            if !wakeMonitor || wakeDetected, let draft = textForCommand, !draft.isEmpty {
+                finishCommandCapture(sessionID: sessionID, mayExecute: false)
+            } else {
+                completeCommandCapture(sessionID: sessionID, event: .failed(failure))
+            }
+            return
+        }
         if wakeMonitor && !wakeDetected {
             completeCommandCapture(sessionID: sessionID, event: .renewWakeMonitor)
             return
         }
-        if hasError && !isFinal { DirectiveDiagnostics.record(.transcriptionFailed) }
-        finishCommandCapture(sessionID: sessionID, mayExecute: isFinal && commandFinalizing)
+        finishCommandCapture(sessionID: sessionID, mayExecute: isFinal && failure == nil && commandFinalizing)
+    }
+
+    private nonisolated static func classifyCommandFailure(_ error: any Error) -> DirectiveCaptureFailure {
+        let error = error as NSError
+        switch (error.domain, error.code) {
+        case ("kLSRErrorDomain", 201): .dictationDisabled
+        case ("kAFAssistantErrorDomain", 1110): .noSpeech
+        default: .unavailable
+        }
     }
 
     private var textForCommand: String? {
