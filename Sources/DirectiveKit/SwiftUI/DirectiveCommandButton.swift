@@ -103,7 +103,7 @@ private struct DirectiveWaveform: View {
                 }
             }
             .frame(width: 22, height: 21)
-            if phase == .armed || phase == .listening {
+            if phase == .listening {
                 Circle().fill(Color.accentColor).frame(width: 4, height: 4)
                     .offset(x: 2)
             }
@@ -234,26 +234,6 @@ public struct DirectiveCommandFeedback: View {
         openURL(url) { opened in
             if !opened { DirectiveDiagnostics.record(.appSettingsOpenFailed) }
         }
-    }
-}
-
-/// The opt-in belongs in the host's existing privacy or voice settings.
-public struct DirectiveWakePhraseToggle: View {
-    private let engine: DirectiveEngine
-
-    public init(engine: DirectiveEngine) {
-        self.engine = engine
-    }
-
-    public var body: some View {
-        Toggle(isOn: Binding(get: { engine.voiceSession.wakeEnabled }, set: engine.voiceSession.setWakeEnabled)) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Wake phrase")
-                Text("Say “Hey Directive” while this app is active.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityIdentifier("directive.wakePreference")
     }
 }
 

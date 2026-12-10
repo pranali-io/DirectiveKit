@@ -21,10 +21,3 @@ import Testing
     #expect(endpoint.decision(at: .milliseconds(4_600)) == .review)
     #expect(endpoint.decision(at: .seconds(50)) == .review)
 }
-
-@Test func wakePhraseMustBeginTheTakeAndIsRemovedFromTheCommand() {
-    #expect(DirectiveSpeechEndpoint.commandAfterWakePhrase("Hey, Directive, open Atlas") == "open Atlas")
-    #expect(DirectiveSpeechEndpoint.commandAfterWakePhrase("Hey Directive.") == "")
-    #expect(DirectiveSpeechEndpoint.commandAfterWakePhrase("I said hey Directive, open Atlas") == nil)
-    #expect(DirectiveSpeechEndpoint.commandAfterWakePhrase("Hey directives, open Atlas") == nil)
-}

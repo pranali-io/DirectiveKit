@@ -38,13 +38,6 @@ struct DirectiveSpeechEndpoint {
         words(text).last.map(connectors.contains) ?? false
     }
 
-    static func commandAfterWakePhrase(_ text: String) -> String? {
-        guard let prefix = text.range(of: #"(?i)^\s*hey[\s,]+directive\b"#, options: .regularExpression) else {
-            return nil
-        }
-        return text[prefix.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-    }
-
     private static func words(_ text: String) -> [Substring] {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }
     }

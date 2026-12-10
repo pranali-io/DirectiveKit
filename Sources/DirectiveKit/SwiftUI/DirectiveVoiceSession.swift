@@ -5,11 +5,10 @@ import Observation
 /// can move between navigation bars without restarting a take or a journey.
 @MainActor @Observable public final class DirectiveVoiceSession {
     public enum Phase: Equatable, Sendable {
-        case idle, requesting, arming, armed, listening, finalizing, typing
+        case idle, requesting, listening, finalizing, typing
     }
 
     public private(set) var phase = Phase.idle
-    public private(set) var wakeEnabled: Bool
     public private(set) var showsPermissionGuide = false
     public private(set) var message: String?
     public private(set) var offersSettings = false
@@ -17,7 +16,6 @@ import Observation
     public private(set) var showsResults = false
     public var draft = ""
 
-    private static let wakeKey = "directivekit.foregroundWake.v1"
     private static weak var microphoneOwner: DirectiveVoiceSession?
     private weak var engine: DirectiveEngine?
     private var active = false
@@ -26,21 +24,18 @@ import Observation
     private var audioSuspended = false
     private var systemInterrupted = false
     private var pendingAuthorizedTake = false
-    private var captureIssue = false
     private var captureID: UUID?
     private var captureContext: String?
     private var captureTask: Task<Void, Never>?
     private var authorizationTask: Task<Void, Never>?
-    private var rearmTask: Task<Void, Never>?
     private var fadeTask: Task<Void, Never>?
 
     init(engine: DirectiveEngine) {
         self.engine = engine
-        wakeEnabled = UserDefaults.standard.bool(forKey: Self.wakeKey)
     }
 
     public var hasInlineContent: Bool {
-        phase != .idle || wakeEnabled || message != nil || showsResults ||
+        phase != .idle || message != nil || showsResults ||
             engine?.commandBusy == true || engine?.commandConfirmation != nil
     }
 
@@ -62,24 +57,10 @@ import Observation
         if engine?.commandBusy == true { return "Running" }
         switch phase {
         case .requesting: return "Opening microphone"
-        case .arming: return "Starting wake phrase"
-        case .armed: return "Wake phrase on"
         case .listening: return "Listening"
         case .finalizing: return "Transcribing"
         case .typing: return nil
-        case .idle: return wakeEnabled ? "Wake phrase paused" : nil
-        }
-    }
-
-    public func setWakeEnabled(_ value: Bool) {
-        guard wakeEnabled != value else { return }
-        wakeEnabled = value
-        UserDefaults.standard.set(value, forKey: Self.wakeKey)
-        captureIssue = false
-        if value {
-            reconsiderWake()
-        } else if phase == .armed || phase == .arming {
-            stopCapture()
+        case .idle: return nil
         }
     }
 
@@ -88,22 +69,13 @@ import Observation
     public func setAudioSuspended(_ value: Bool) {
         guard audioSuspended != value else { return }
         audioSuspended = value
-        if value {
-            cancelAudioPreparation()
-        } else {
-            reconsiderWake()
-        }
+        if value { cancelAudioPreparation() }
     }
 
     func setSystemInterrupted(_ value: Bool) {
         guard systemInterrupted != value else { return }
         systemInterrupted = value
-        if value {
-            cancelAudioPreparation()
-        } else {
-            captureIssue = false
-            reconsiderWake()
-        }
+        if value { cancelAudioPreparation() }
     }
 
     func ownsScene(_ owner: UUID) -> Bool { sceneOwner == owner }
@@ -114,7 +86,6 @@ import Observation
         } else if sceneOwner != owner {
             return
         }
-        let returnedToForeground = active && !self.active
         self.active = active
         self.enabled = enabled
         if !enabled || background {
@@ -127,10 +98,7 @@ import Observation
             if authorizationTask == nil { stopCapture() }
         } else if pendingAuthorizedTake {
             pendingAuthorizedTake = false
-            startCapture(wake: false)
-        } else {
-            if returnedToForeground { captureIssue = false }
-            reconsiderWake()
+            startCapture()
         }
     }
 
@@ -142,11 +110,9 @@ import Observation
         }
         if phase == .listening {
             stopCapture()
-            reconsiderWake()
             return
         }
         guard engine.commandConfirmation == nil else { return }
-        captureIssue = false
         clearFeedback()
         if phase == .typing { draft = ""; phase = .idle }
         guard !audioSuspended, !systemInterrupted else {
@@ -154,7 +120,7 @@ import Observation
             return
         }
         switch engine.speech.commandPermission {
-        case .authorized: startCapture(wake: false)
+        case .authorized: startCapture()
         case .needsConsent: showsPermissionGuide = true
         case let permission: showPermissionFallback(permission)
         }
@@ -171,7 +137,7 @@ import Observation
             self.authorizationTask = nil
             if permission == .authorized {
                 if self.active {
-                    self.startCapture(wake: false)
+                    self.startCapture()
                 } else {
                     self.pendingAuthorizedTake = true
                 }
@@ -183,7 +149,6 @@ import Observation
 
     func dismissPermissionGuide() {
         showsPermissionGuide = false
-        reconsiderWake()
     }
 
     public func openTyping() {
@@ -198,7 +163,6 @@ import Observation
         draft = ""
         message = nil
         offersSettings = false
-        reconsiderWake()
     }
 
     func submitDraft() {
@@ -212,7 +176,6 @@ import Observation
 
     func dismissFeedback() {
         clearFeedback()
-        reconsiderWake()
     }
 
     func closeComposer() {
@@ -237,7 +200,6 @@ import Observation
         if blocked == nil && engine?.commandConfirmation == nil {
             expireFeedback()
         }
-        reconsiderWake()
     }
 
     private var canCapture: Bool {
@@ -245,40 +207,36 @@ import Observation
             engine?.commandBusy != true && engine?.commandConfirmation == nil
     }
 
-    private func startCapture(wake: Bool) {
+    private func startCapture() {
         guard canCapture, let engine else {
             if phase == .requesting { phase = .idle }
             return
         }
         stopCapture()
         if let previous = Self.microphoneOwner, previous !== self {
-            if wake { return }
             previous.stopCapture()
         }
         Self.microphoneOwner = self
-        phase = wake ? .arming : .requesting
+        phase = .requesting
         let id = UUID()
         captureID = id
-        captureContext = wake ? nil : engine.commandContext?()
+        captureContext = engine.commandContext?()
         captureTask = Task { [weak self, weak engine] in
             guard let self, let engine, self.captureID == id else { return }
-            let started = await engine.speech.startCommandCapture(wake: wake) { [weak self] event in
+            let started = await engine.speech.startCommandCapture { [weak self] event in
                 self?.receive(event, id: id)
             }
             guard self.captureID == id, !Task.isCancelled else { return }
             self.captureTask = nil
             if started {
-                self.phase = wake ? .armed : .listening
+                self.phase = .listening
             } else {
                 self.stopCapture()
-                self.captureIssue = true
-                if !wake {
-                    let permission = engine.speech.commandPermission
-                    if permission == .authorized {
-                        self.showTyping(message: engine.speech.authorizationSummary)
-                    } else {
-                        self.showPermissionFallback(permission)
-                    }
+                let permission = engine.speech.commandPermission
+                if permission == .authorized {
+                    self.showTyping(message: engine.speech.authorizationSummary)
+                } else {
+                    self.showPermissionFallback(permission)
                 }
             }
         }
@@ -287,11 +245,6 @@ import Observation
     private func receive(_ event: DirectiveCaptureEvent, id: UUID) {
         guard captureID == id, let engine else { return }
         switch event {
-        case .wakeDetected:
-            guard canCapture else { stopCapture(); return }
-            clearFeedback()
-            captureContext = engine.commandContext?()
-            phase = .listening
         case .finalizing:
             phase = .finalizing
         case .finished(let text, let mayExecute):
@@ -306,21 +259,13 @@ import Observation
             } else {
                 message = "No speech heard"
                 expireFeedback()
-                reconsiderWake()
             }
-        case .renewWakeMonitor:
-            stopCapture()
-            reconsiderWake()
         case .interrupted:
             let wasTakingCommand = phase == .listening
             stopCapture()
             if wasTakingCommand { showTyping(message: "Listening interrupted") }
-            else { reconsiderWake() }
         case .failed(let failure):
-            let wasMonitor = phase == .armed || phase == .arming
             stopCapture()
-            captureIssue = true
-            guard !wasMonitor else { return }
             #if os(macOS)
             if failure == .dictationDisabled {
                 showTyping(message: "Turn on Dictation in Keyboard settings", settings: true)
@@ -329,24 +274,6 @@ import Observation
             }
             #endif
             showTyping(message: "On-device speech is unavailable")
-        }
-    }
-
-    private func reconsiderWake() {
-        rearmTask?.cancel()
-        rearmTask = nil
-        guard wakeEnabled, canCapture, !captureIssue, phase == .idle, !showsPermissionGuide,
-              engine?.speech.commandPermission == .authorized else { return }
-        rearmTask = Task { [weak self] in
-            do {
-                while self?.engine?.feedback.isSpeaking == true {
-                    try await Task.sleep(for: .milliseconds(150))
-                }
-                try await Task.sleep(for: .seconds(2))
-            } catch { return }
-            guard let self, !Task.isCancelled, self.wakeEnabled, self.phase == .idle else { return }
-            self.rearmTask = nil
-            self.startCapture(wake: true)
         }
     }
 
@@ -377,8 +304,6 @@ import Observation
     }
 
     private func stopCapture() {
-        rearmTask?.cancel()
-        rearmTask = nil
         captureTask?.cancel()
         captureTask = nil
         if captureID != nil {
@@ -387,7 +312,7 @@ import Observation
         }
         if Self.microphoneOwner === self { Self.microphoneOwner = nil }
         switch phase {
-        case .requesting, .arming, .armed, .listening, .finalizing: phase = .idle
+        case .requesting, .listening, .finalizing: phase = .idle
         case .idle, .typing: break
         }
     }

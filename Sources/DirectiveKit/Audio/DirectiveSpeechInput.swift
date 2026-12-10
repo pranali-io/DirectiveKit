@@ -12,13 +12,6 @@ import Speech
 @MainActor @Observable public final class DirectiveVoiceFeedback {
     public var whisperEnabled = true
     public var rate: Float = 0.56
-    public var isSpeaking: Bool {
-        #if canImport(AVFoundation)
-        synthesizer.isSpeaking
-        #else
-        false
-        #endif
-    }
     #if canImport(AVFoundation)
     private let synthesizer = AVSpeechSynthesizer()
     #endif
@@ -49,10 +42,8 @@ public enum DirectiveSpeechPermission: Sendable, Equatable {
 }
 
 enum DirectiveCaptureEvent {
-    case wakeDetected
     case finalizing
     case finished(text: String, mayExecute: Bool)
-    case renewWakeMonitor
     case interrupted
     case failed(DirectiveCaptureFailure)
 }
@@ -93,8 +84,6 @@ enum DirectiveCaptureFailure: Sendable {
     private var silenceTimer: Task<Void, Never>?
     private var finishContinuation: CheckedContinuation<String, Never>?
     private var commandEvent: (@MainActor (DirectiveCaptureEvent) -> Void)?
-    private var wakeMonitor = false
-    private var wakeDetected = false
     private var commandFinalizing = false
     private var commandTranscript = ""
     private var commandEndpoint = DirectiveSpeechEndpoint()
@@ -139,18 +128,18 @@ enum DirectiveCaptureFailure: Sendable {
     }
 
     func startCommandCapture(
-        wake: Bool, onEvent: @escaping @MainActor (DirectiveCaptureEvent) -> Void
+        onEvent: @escaping @MainActor (DirectiveCaptureEvent) -> Void
     ) async -> Bool {
         guard commandPermission == .authorized else { return false }
-        return await start(requireOnDevice: true, wake: wake, onEvent: onEvent)
+        return await start(requireOnDevice: true, onEvent: onEvent)
     }
 
     public func start(requireOnDevice: Bool = false) async -> Bool {
-        await start(requireOnDevice: requireOnDevice, wake: false, onEvent: nil)
+        await start(requireOnDevice: requireOnDevice, onEvent: nil)
     }
 
     private func start(
-        requireOnDevice: Bool, wake: Bool, onEvent: (@MainActor (DirectiveCaptureEvent) -> Void)?
+        requireOnDevice: Bool, onEvent: (@MainActor (DirectiveCaptureEvent) -> Void)?
     ) async -> Bool {
         if isListening || activeSessionID != nil {
             stop(commit: false)
@@ -159,8 +148,6 @@ enum DirectiveCaptureFailure: Sendable {
         let sessionID = UUID()
         activeSessionID = sessionID
         commandEvent = onEvent
-        wakeMonitor = wake
-        wakeDetected = false
         commandFinalizing = false
         commandTranscript = ""
         commandEndpoint = DirectiveSpeechEndpoint()
@@ -268,9 +255,7 @@ enum DirectiveCaptureFailure: Sendable {
         }
 
         isListening = true
-        if !wake {
-            DirectiveTelemetry.shared.emit(.captureStarted(inputMode: onEvent == nil && listeningMode == .briefDictation ? "brief_dictation" : "voice"))
-        }
+        DirectiveTelemetry.shared.emit(.captureStarted(inputMode: onEvent == nil && listeningMode == .briefDictation ? "brief_dictation" : "voice"))
         commandStarted = .now
         lastMeterUpdate = commandStarted
         recognitionTask = rec.recognitionTask(with: request) { [weak self] result, error in
@@ -301,7 +286,7 @@ enum DirectiveCaptureFailure: Sendable {
             }
         }
         if onEvent != nil {
-            if !wake { DirectiveDiagnostics.checkpoint(.listeningStarted) }
+            DirectiveDiagnostics.checkpoint(.listeningStarted)
             configurationObserver = NotificationCenter.default.addObserver(
                 forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: nil
             ) { [weak self] _ in
@@ -351,30 +336,18 @@ enum DirectiveCaptureFailure: Sendable {
     private func receiveCommandResult(_ text: String?, isFinal: Bool, failure: DirectiveCaptureFailure?, sessionID: UUID) {
         if let text {
             commandTranscript = text
-            if wakeMonitor, !wakeDetected, DirectiveSpeechEndpoint.commandAfterWakePhrase(text) != nil {
-                wakeDetected = true
-                commandStarted = .now
-                commandEndpoint = DirectiveSpeechEndpoint()
-                DirectiveTelemetry.shared.emit(.captureStarted(inputMode: "voice"))
-                DirectiveDiagnostics.checkpoint(.listeningStarted)
-                commandEvent?(.wakeDetected)
-            }
             if !commandFinalizing {
-                commandEndpoint.heardTranscript(textForCommand ?? "", at: commandStarted.duration(to: .now))
+                commandEndpoint.heardTranscript(text, at: commandStarted.duration(to: .now))
             }
         }
         guard isFinal || failure != nil else { return }
         if let failure, !isFinal, failure != .noSpeech {
             DirectiveDiagnostics.record(.transcriptionFailed)
-            if !wakeMonitor || wakeDetected, let draft = textForCommand, !draft.isEmpty {
+            if !textForCommand.isEmpty {
                 finishCommandCapture(sessionID: sessionID, mayExecute: false)
             } else {
                 completeCommandCapture(sessionID: sessionID, event: .failed(failure))
             }
-            return
-        }
-        if wakeMonitor && !wakeDetected {
-            completeCommandCapture(sessionID: sessionID, event: .renewWakeMonitor)
             return
         }
         finishCommandCapture(sessionID: sessionID, mayExecute: isFinal && failure == nil && commandFinalizing)
@@ -389,9 +362,8 @@ enum DirectiveCaptureFailure: Sendable {
         }
     }
 
-    private var textForCommand: String? {
-        if wakeDetected { return DirectiveSpeechEndpoint.commandAfterWakePhrase(commandTranscript) }
-        return commandTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+    private var textForCommand: String {
+        commandTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func watchCommandEndpoint(sessionID: UUID) {
@@ -400,14 +372,6 @@ enum DirectiveCaptureFailure: Sendable {
                 do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
                 guard let self, self.activeSessionID == sessionID else { return }
                 let elapsed = self.commandStarted.duration(to: .now)
-                if self.wakeMonitor && !self.wakeDetected {
-                    if elapsed >= .seconds(45) || (!self.commandTranscript.isEmpty &&
-                        self.commandEndpoint.decision(at: elapsed) != .wait) {
-                        self.completeCommandCapture(sessionID: sessionID, event: .renewWakeMonitor)
-                        return
-                    }
-                    continue
-                }
                 switch self.commandEndpoint.decision(at: elapsed) {
                 case .wait:
                     continue
@@ -439,7 +403,7 @@ enum DirectiveCaptureFailure: Sendable {
     }
 
     private func finishCommandCapture(sessionID: UUID, mayExecute: Bool) {
-        let text = textForCommand ?? ""
+        let text = textForCommand
         let final = mayExecute && !text.isEmpty && !DirectiveSpeechEndpoint.expectsContinuation(text)
         if final {
             DirectiveDiagnostics.checkpoint(.transcriptionCompleted)
