@@ -31,6 +31,9 @@ import SwiftUI
     public private(set) var lastStatusSummary = "Ready"
 
     public var commandJourneyEnabled = false
+    /// Time between guided actions so the user can follow changes in the host app.
+    /// Explicit fast commands skip this delay.
+    public var guidedCommandStepDelay: Duration = .milliseconds(350)
     public private(set) var commandPanelCloseCount = 0
 
     /// Lets a host expose a modal or external destination after the command panel closes.
@@ -191,7 +194,7 @@ import SwiftUI
         DirectiveTelemetry.shared.emit(.interpreted(intentCategory: DirectiveIntentCategory.classify(commands: plan.commands),
                                                      brainKind: plan.brainSource, latencyMs: latencyMs))
         lastStatusSummary = "Running"
-        let results = await pipeline.executeJourney(plan, pace: request.pace, isContextCurrent: {
+        let results = await pipeline.executeJourney(plan, pace: request.pace, guidedStepDelay: guidedCommandStepDelay, isContextCurrent: {
             self.commandContext?() == context
         }) { progress in
             self.commandProgress = progress

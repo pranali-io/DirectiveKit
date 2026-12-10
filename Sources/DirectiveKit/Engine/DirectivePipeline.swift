@@ -199,6 +199,7 @@ import Observation
     public func executeJourney(
         _ plan: DirectivePlan,
         pace: DirectiveJourneyPace = .guided,
+        guidedStepDelay: Duration = .milliseconds(350),
         isContextCurrent: @MainActor () -> Bool = { true },
         onProgress: @MainActor (DirectiveJourneyProgress) -> Void = { _ in }
     ) async -> [DirectiveExecutionResult] {
@@ -224,7 +225,7 @@ import Observation
         for (index, command) in commands.enumerated() {
             guard !Task.isCancelled else { break }
             if index > 0 && pace == .guided {
-                do { try await Task.sleep(for: .milliseconds(350)) } catch { break }
+                do { try await Task.sleep(for: guidedStepDelay) } catch { break }
             }
             guard !Task.isCancelled else { break }
 
