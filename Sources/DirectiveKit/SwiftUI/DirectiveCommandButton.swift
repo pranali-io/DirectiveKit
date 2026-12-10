@@ -272,7 +272,7 @@ private struct DirectiveVoiceLifecycle: ViewModifier {
         #else
         let eligible = enabled
         #endif
-        content
+        let sceneContent = content
             .onChange(of: scenePhase, initial: true) { _, phase in
                 session.updateScene(active: phase == .active, enabled: eligible, background: phase == .background,
                                     owner: sceneOwner)
@@ -285,26 +285,11 @@ private struct DirectiveVoiceLifecycle: ViewModifier {
                 get: { eligible && session.showsPermissionGuide },
                 set: { if !$0 { session.dismissPermissionGuide() } }
             )) {
-                VStack(alignment: .leading, spacing: 14) {
-                    Label("Voice commands", systemImage: "waveform")
-                        .font(.headline)
-                    Text("Say a command, then pause to run it. This needs microphone and speech access.")
-                        .fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Button("Type instead", action: session.openTyping)
-                        Spacer()
-                        Button("Continue", action: session.continuePermissionGuide)
-                            .buttonStyle(.borderedProminent)
-                    }
-                }
-                .padding(24)
-                #if os(iOS)
-                .presentationDetents([.medium])
-                #else
-                .frame(width: 380)
-                #endif
+                permissionGuide
             }
-            #if os(iOS)
+
+        #if os(iOS)
+        return sceneContent
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
                 .receive(on: RunLoop.main)) { notification in
                 guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -316,7 +301,31 @@ private struct DirectiveVoiceLifecycle: ViewModifier {
                     UIAccessibility.post(notification: .announcement, argument: "Listening")
                 }
             }
-            #endif
+        #else
+        return sceneContent
+        #endif
+    }
+
+    private var permissionGuide: some View {
+        let session = engine.voiceSession
+        let guide = VStack(alignment: .leading, spacing: 14) {
+            Label("Voice commands", systemImage: "waveform")
+                .font(.headline)
+            Text("Say a command, then pause to run it. This needs microphone and speech access.")
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Type instead") { session.openTyping() }
+                Spacer()
+                Button("Continue") { session.continuePermissionGuide() }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(24)
+        #if os(iOS)
+        return guide.presentationDetents([.medium])
+        #else
+        return guide.frame(width: 380)
+        #endif
     }
 }
 
