@@ -95,16 +95,20 @@ private struct DirectiveWaveform: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let fill = phase == .listening ? AnyShapeStyle(.tint) : AnyShapeStyle(idleColor)
         ZStack(alignment: .topTrailing) {
             HStack(spacing: 1.6) {
                 ForEach(Array([4.0, 8, 12, 16, 12, 8, 4].enumerated()), id: \.offset) { index, height in
                     let live = phase == .listening && !reduceMotion
                     let alternate = index.isMultiple(of: 2)
-                    Capsule()
-                        .fill(fill)
-                        .frame(width: 1.6, height: height + (live && alternate ? 4 * level : 0))
-                        .offset(y: live && alternate ? (index.isMultiple(of: 4) ? -2 : 2) * level : 0)
+                    Group {
+                        if phase == .listening {
+                            Capsule().fill(.tint)
+                        } else {
+                            Capsule().fill(idleColor)
+                        }
+                    }
+                    .frame(width: 1.6, height: height + (live && alternate ? 4 * level : 0))
+                    .offset(y: live && alternate ? (index.isMultiple(of: 4) ? -2 : 2) * level : 0)
                 }
             }
             .frame(width: 22, height: 21)
