@@ -13,16 +13,18 @@ public struct DirectiveCommandButton: View {
     private let showSuggestionInToolbar: Bool
     private let showsFeedback: Bool
     private let managesSceneLifecycle: Bool
+    private let idleColor: Color
 
     public init(
         engine: DirectiveEngine, suggestion: String? = nil, showSuggestionInToolbar: Bool = false,
-        showsFeedback: Bool = true, managesSceneLifecycle: Bool = true
+        showsFeedback: Bool = true, managesSceneLifecycle: Bool = true, idleColor: Color = .primary
     ) {
         self.engine = engine
         self.suggestion = suggestion
         self.showSuggestionInToolbar = showSuggestionInToolbar
         self.showsFeedback = showsFeedback
         self.managesSceneLifecycle = managesSceneLifecycle
+        self.idleColor = idleColor
     }
 
     public var body: some View {
@@ -53,7 +55,7 @@ public struct DirectiveCommandButton: View {
                     Image(systemName: "stop.fill").font(.caption.weight(.semibold))
                         .foregroundStyle(.tint)
                 } else {
-                    DirectiveWaveform(phase: session.phase, level: engine.speech.inputLevel)
+                    DirectiveWaveform(phase: session.phase, level: engine.speech.inputLevel, idleColor: idleColor)
                 }
             }
             #if os(iOS)
@@ -89,10 +91,11 @@ public struct DirectiveCommandButton: View {
 private struct DirectiveWaveform: View {
     let phase: DirectiveVoiceSession.Phase
     let level: Double
+    let idleColor: Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let fill = phase == .listening ? AnyShapeStyle(.tint) : AnyShapeStyle(.foreground)
+        let fill = phase == .listening ? AnyShapeStyle(.tint) : AnyShapeStyle(idleColor)
         ZStack(alignment: .topTrailing) {
             HStack(spacing: 1.6) {
                 ForEach(Array([4.0, 8, 12, 16, 12, 8, 4].enumerated()), id: \.offset) { index, height in
