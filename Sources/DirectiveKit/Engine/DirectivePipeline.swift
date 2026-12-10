@@ -154,8 +154,12 @@ import Observation
             DirectiveExecutionResult(command: $0, status: .superseded, spokenSummary: "Superseded", waveIndex: -1)
         }
 
+        var wasCancelled = false
         for (waveIndex, wave) in waves.enumerated() {
-            if Task.isCancelled { break }
+            if Task.isCancelled {
+                wasCancelled = true
+                break
+            }
             if wave.count == 1 {
                 let res = await runSingle(wave[0], utterance: plan.utterance, waveIndex: waveIndex)
                 results.append(res)
@@ -179,6 +183,38 @@ import Observation
         let elapsed = ContinuousClock.now - startClock
         let waveMs = Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
         DirectiveTelemetry.shared.emit(.waveExecuted(intentCategory: intentCat, actionCount: results.count, latencyMs: waveMs))
+
+        if Task.isCancelled { wasCancelled = true }
+        let executedCount = results.filter { $0.status == .executed || $0.status == .clamped }.count
+        let blockedCount = results.filter { $0.status == .blockedBySafety || $0.status == .confirmationRequired }.count
+        let failedCount = results.filter { $0.status == .failed || $0.status == .notFound }.count
+        let outcome: String = {
+            if plan.commands.isEmpty { return "no_match" }
+            if wasCancelled { return executedCount > 0 ? "partial_cancelled" : "cancelled" }
+            if blockedCount > 0 && executedCount == 0 { return "blocked" }
+            if failedCount > 0 && executedCount == 0 { return "failed" }
+            if blockedCount > 0 || failedCount > 0 { return "partial" }
+            return "succeeded"
+        }()
+        let hasDelta = plan.commands.contains {
+            if case .delta = $0.value { return true }
+            return false
+        }
+        DirectiveTelemetry.shared.emit(.intentTrace(DirectiveStructuralIntentTrace(
+            intentCategory: intentCat,
+            brainKind: String(describing: plan.brainSource),
+            commandCount: plan.commands.count,
+            waveCount: waves.count,
+            supersededCount: superseded.count,
+            actionIDs: plan.commands.map(\.actionID),
+            hasCompoundBarrier: plan.commands.contains(where: \.waitForPrevious) || waves.count > 1,
+            hasRelativeDelta: hasDelta,
+            hasUndoOrCheckpoint: plan.commands.contains { $0.isUndo || $0.checkpointName != nil },
+            blockedCount: blockedCount,
+            failedCount: failedCount,
+            latencyMs: waveMs,
+            outcome: outcome
+        )))
         let confirmedSummaries = results
             .filter { $0.status == .executed || $0.status == .clamped }
             .map(\.spokenSummary)

@@ -37,11 +37,60 @@ public enum DirectiveIntentCategory: String, Codable, Sendable, CaseIterable {
     }
 }
 
+/// Zero-transcript structural trace of a parsed & executed DirectivePlan for Plane-3 grammar & UX intelligence.
+public struct DirectiveStructuralIntentTrace: Codable, Sendable, Equatable {
+    public let intentCategory: DirectiveIntentCategory
+    public let brainKind: String
+    public let commandCount: Int
+    public let waveCount: Int
+    public let supersededCount: Int
+    public let actionIDs: [String]
+    public let hasCompoundBarrier: Bool
+    public let hasRelativeDelta: Bool
+    public let hasUndoOrCheckpoint: Bool
+    public let blockedCount: Int
+    public let failedCount: Int
+    public let latencyMs: Int
+    public let outcome: String
+
+    public init(
+        intentCategory: DirectiveIntentCategory,
+        brainKind: String,
+        commandCount: Int,
+        waveCount: Int,
+        supersededCount: Int,
+        actionIDs: [String],
+        hasCompoundBarrier: Bool,
+        hasRelativeDelta: Bool,
+        hasUndoOrCheckpoint: Bool,
+        blockedCount: Int,
+        failedCount: Int,
+        latencyMs: Int,
+        outcome: String
+    ) {
+        self.intentCategory = intentCategory
+        self.brainKind = brainKind
+        self.commandCount = commandCount
+        self.waveCount = waveCount
+        self.supersededCount = supersededCount
+        self.actionIDs = Array(actionIDs.prefix(16))
+        self.hasCompoundBarrier = hasCompoundBarrier
+        self.hasRelativeDelta = hasRelativeDelta
+        self.hasUndoOrCheckpoint = hasUndoOrCheckpoint
+        self.blockedCount = blockedCount
+        self.failedCount = failedCount
+        self.latencyMs = latencyMs
+        self.outcome = outcome
+    }
+}
+
 public enum DirectiveTelemetryRecord: Sendable, Equatable {
     case captureStarted(inputMode: String)
     case permissionObserved(kind: String, status: String)
+    case diagnosticReason(DirectiveDiagnosticReason)
     case interpreted(intentCategory: DirectiveIntentCategory, brainKind: String, latencyMs: Int)
     case waveExecuted(intentCategory: DirectiveIntentCategory, actionCount: Int, latencyMs: Int)
+    case intentTrace(DirectiveStructuralIntentTrace)
     case undone(waveDepth: Int)
     case fault(stage: String, errorCode: String, brainKind: String?)
 }
@@ -80,6 +129,11 @@ public final class DirectiveTelemetry: @unchecked Sendable {
             if debugEcho {
                 print("[TELEMETRY:OPS] {\"app\":\"directivekit\",\"signal\":\"permission_state_observed\",\"permission_kind\":\"\(kind)\",\"permission_status\":\"\(status)\"}")
             }
+        case .diagnosticReason(let reason):
+            opsLogger.warning("diagnostic_checkpoint reason=\(reason.rawValue, privacy: .public)")
+            if debugEcho {
+                print("[TELEMETRY:OPS] {\"app\":\"directivekit\",\"signal\":\"diagnostic_checkpoint\",\"reason_code\":\"\(reason.rawValue)\"}")
+            }
         case .interpreted(let cat, let brain, let ms):
             analyticsLogger.info("directive_interpreted category=\(cat.rawValue, privacy: .public) brain=\(brain, privacy: .public) ms=\(ms, privacy: .public)")
             if debugEcho {
@@ -89,6 +143,11 @@ public final class DirectiveTelemetry: @unchecked Sendable {
             analyticsLogger.info("directive_wave_executed category=\(cat.rawValue, privacy: .public) count=\(count, privacy: .public) ms=\(ms, privacy: .public)")
             if debugEcho {
                 print("[TELEMETRY:ANALYTICS] {\"app\":\"directivekit\",\"event\":\"directive_wave_executed\",\"intent_category\":\"\(cat.rawValue)\",\"action_count\":\(count),\"latency_ms\":\(ms)}")
+            }
+        case .intentTrace(let trace):
+            analyticsLogger.info("directive_intent_trace category=\(trace.intentCategory.rawValue, privacy: .public) waves=\(trace.waveCount, privacy: .public) outcome=\(trace.outcome, privacy: .public)")
+            if debugEcho {
+                print("[TELEMETRY:INTELLIGENCE] {\"app\":\"directivekit\",\"kind\":\"directive_intent_trace\",\"intent_category\":\"\(trace.intentCategory.rawValue)\",\"wave_count\":\(trace.waveCount),\"outcome\":\"\(trace.outcome)\"}")
             }
         case .undone(let depth):
             analyticsLogger.info("directive_undone depth=\(depth, privacy: .public)")

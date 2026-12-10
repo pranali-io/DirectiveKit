@@ -48,6 +48,7 @@ import Speech
     public var listeningMode: DirectiveListeningMode = .pushToTalk
     public var wakeWords: [String] = ["commander", "camera", "deck"]
     public var preferOnDevice = true
+    public var requireOnDevice = false
 
     public var onFinalUtterance: (@MainActor (String) -> Void)?
     public var onPartialUtterance: (@MainActor (String) -> Void)?
@@ -57,9 +58,20 @@ import Speech
     private var audioEngine = AVAudioEngine()
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
+    #if os(iOS)
+    private var activatedAudioSession = false
+    #endif
     #endif
     private var activeSessionID: UUID?
     private var silenceTimer: Task<Void, Never>?
+
+    public static var canCaptureAudio: Bool {
+        #if targetEnvironment(simulator)
+        return false
+        #else
+        return true
+        #endif
+    }
 
     public init() {}
 
@@ -71,40 +83,67 @@ import Speech
         let sessionID = UUID()
         activeSessionID = sessionID
 
-        let auth = await Self.requestSpeechAuthorizationNonisolated()
-        guard activeSessionID == sessionID else { return false }
-        authorizationSummary = auth ? "Authorized" : "Denied"
-        DirectiveTelemetry.shared.emit(.permissionObserved(kind: "speech", status: auth ? "authorized" : "denied"))
-        guard auth else {
-            activeSessionID = nil
-            return false
+        guard Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil else {
+            return reject(.microphonePurposeMissing, "Microphone access is unavailable in this build", sessionID: sessionID)
         }
+        guard Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") != nil else {
+            return reject(.speechPurposeMissing, "Speech is unavailable in this build", sessionID: sessionID)
+        }
+        guard Self.canCaptureAudio else {
+            return reject(.captureUnsupportedOnSimulator, "This simulator uses typed commands", sessionID: sessionID)
+        }
+
+        let speechStatus = await Self.requestSpeechAuthorizationNonisolated()
+        guard activeSessionID == sessionID else { return false }
+        switch speechStatus {
+        case .authorized:
+            DirectiveTelemetry.shared.emit(.permissionObserved(kind: "speech", status: "authorized"))
+        case .denied:
+            DirectiveTelemetry.shared.emit(.permissionObserved(kind: "speech", status: "denied"))
+            return reject(.speechPermissionDenied, "Allow microphone and speech recognition in Settings", sessionID: sessionID)
+        case .restricted:
+            DirectiveTelemetry.shared.emit(.permissionObserved(kind: "speech", status: "restricted"))
+            return reject(.speechPermissionRestricted, "Speech recognition is restricted", sessionID: sessionID)
+        default:
+            DirectiveTelemetry.shared.emit(.permissionObserved(kind: "speech", status: "not_determined"))
+            return reject(.speechPermissionUnavailable, "Speech permission is unavailable", sessionID: sessionID)
+        }
+
+        let microphoneAllowed = await Self.requestMicrophoneAuthorization()
+        guard activeSessionID == sessionID else { return false }
+        DirectiveTelemetry.shared.emit(.permissionObserved(kind: "microphone", status: microphoneAllowed ? "authorized" : "denied"))
+        guard microphoneAllowed else {
+            return reject(.microphonePermissionDenied, "Allow microphone and speech recognition in Settings", sessionID: sessionID)
+        }
+        authorizationSummary = "Authorized"
 
         #if os(iOS)
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers])
+            if session.category != .playAndRecord {
+                try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers])
+            }
             try session.setActive(true)
+            activatedAudioSession = true
         } catch {
-            authorizationSummary = "Audio session unavailable"
             DirectiveTelemetry.shared.emit(.fault(stage: "audio_session_activate", errorCode: "audio_engine_failed", brainKind: nil))
-            teardown(sessionID: sessionID, dispatch: false)
-            return false
+            return reject(.audioSessionActivationFailed, "Audio session unavailable", sessionID: sessionID)
         }
         #endif
 
         let rec = SFSpeechRecognizer(locale: Locale(identifier: "en-US")) ?? SFSpeechRecognizer()
         guard let rec, rec.isAvailable else {
-            authorizationSummary = "Speech recognizer unavailable"
             DirectiveTelemetry.shared.emit(.fault(stage: "speech_recognizer_init", errorCode: "directive_speech_failed", brainKind: nil))
-            teardown(sessionID: sessionID, dispatch: false)
-            return false
+            return reject(.speechServiceUnavailable, "Speech recognizer unavailable", sessionID: sessionID)
+        }
+        guard !requireOnDevice || rec.supportsOnDeviceRecognition else {
+            return reject(.onDeviceSpeechUnavailable, "On-device speech is unavailable. You can type a command.", sessionID: sessionID)
         }
         recognizer = rec
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        if preferOnDevice && rec.supportsOnDeviceRecognition {
+        if (preferOnDevice || requireOnDevice) && rec.supportsOnDeviceRecognition {
             request.requiresOnDeviceRecognition = true
         }
         recognitionRequest = request
@@ -112,16 +151,17 @@ import Speech
 
         let inputNode = audioEngine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            return reject(.microphoneInputUnavailable, "No microphone input", sessionID: sessionID)
+        }
         inputNode.removeTap(onBus: 0)
         Self.installAudioTapNonisolated(on: inputNode, format: format, request: request)
         audioEngine.prepare()
         do {
             try audioEngine.start()
         } catch {
-            authorizationSummary = "Microphone start failed"
             DirectiveTelemetry.shared.emit(.fault(stage: "audio_engine_start", errorCode: "audio_engine_failed", brainKind: nil))
-            teardown(sessionID: sessionID, dispatch: false)
-            return false
+            return reject(.audioEngineStartFailed, "Microphone start failed", sessionID: sessionID)
         }
 
         isListening = true
@@ -138,7 +178,9 @@ import Speech
                     self.armSilenceFinalize(sessionID: sessionID)
                 }
                 if let errCode, !isFinal {
+                    DirectiveDiagnostics.record(.transcriptionFailed)
                     DirectiveTelemetry.shared.emit(.fault(stage: "speech_recognition_task_\(errCode)", errorCode: "directive_speech_failed", brainKind: nil))
+                    if text == nil { self.authorizationSummary = "Speech recognition ended" }
                 }
                 if isFinal || errCode != nil {
                     self.teardown(sessionID: sessionID, dispatch: isFinal)
@@ -201,7 +243,14 @@ import Speech
         recognitionRequest = nil
         recognitionTask = nil
         #if os(iOS)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        if activatedAudioSession {
+            do {
+                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            } catch {
+                DirectiveDiagnostics.record(.audioSessionDeactivationFailed)
+            }
+            activatedAudioSession = false
+        }
         #endif
         #endif
         let finalText = liveTranscript
@@ -209,7 +258,16 @@ import Speech
         isListening = false
         if dispatch, let filtered = filterForListeningMode(finalText) {
             onFinalUtterance?(filtered)
+        } else if dispatch && finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            DirectiveDiagnostics.record(.noSpeechHeard)
         }
+    }
+
+    private func reject(_ reason: DirectiveDiagnosticReason, _ message: String, sessionID: UUID) -> Bool {
+        DirectiveDiagnostics.record(reason)
+        authorizationSummary = message
+        teardown(sessionID: sessionID, dispatch: false)
+        return false
     }
 
     #if canImport(Speech) && canImport(AVFoundation)
@@ -223,13 +281,33 @@ import Speech
         }
     }
 
-    private nonisolated static func requestSpeechAuthorizationNonisolated() async -> Bool {
-        if SFSpeechRecognizer.authorizationStatus() == .authorized { return true }
+    private nonisolated static func requestSpeechAuthorizationNonisolated() async -> SFSpeechRecognizerAuthorizationStatus {
+        let status = SFSpeechRecognizer.authorizationStatus()
+        if status != .notDetermined { return status }
         return await withCheckedContinuation { cont in
             SFSpeechRecognizer.requestAuthorization { result in
-                cont.resume(returning: result == .authorized)
+                cont.resume(returning: result)
             }
         }
+    }
+
+    private nonisolated static func requestMicrophoneAuthorization() async -> Bool {
+        #if os(iOS)
+        return await AVAudioApplication.requestRecordPermission()
+        #elseif os(macOS)
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            return true
+        case .notDetermined:
+            return await AVCaptureDevice.requestAccess(for: .audio)
+        case .denied, .restricted:
+            return false
+        @unknown default:
+            return false
+        }
+        #else
+        return true
+        #endif
     }
     #endif
 }
