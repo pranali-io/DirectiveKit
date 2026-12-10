@@ -209,6 +209,7 @@ public struct DirectiveCommandFeedback: View {
             do { try await Task.sleep(for: .milliseconds(2_650)) } catch { return }
             emphasized = id
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("directive.progress")
     }
 
