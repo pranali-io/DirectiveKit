@@ -397,6 +397,8 @@ enum DirectiveCaptureFailure: Sendable {
 
     private func requestCommandFinalization(sessionID: UUID) {
         #if canImport(Speech) && canImport(AVFoundation)
+        guard !commandFinalizing else { return }
+        silenceTimer?.cancel()
         commandFinalizing = true
         DirectiveDiagnostics.checkpoint(.finalizationRequested)
         commandEvent?(.finalizing)
