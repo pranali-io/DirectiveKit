@@ -51,6 +51,7 @@ public struct DirectiveCommandButton: View {
             Group {
                 if engine.commandBusy {
                     Image(systemName: "stop.fill").font(.caption.weight(.semibold))
+                        .foregroundStyle(.tint)
                 } else {
                     DirectiveWaveform(phase: session.phase, level: engine.speech.inputLevel)
                 }
@@ -91,20 +92,21 @@ private struct DirectiveWaveform: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let fill = phase == .listening ? AnyShapeStyle(.tint) : AnyShapeStyle(.foreground)
         ZStack(alignment: .topTrailing) {
             HStack(spacing: 1.6) {
                 ForEach(Array([4.0, 8, 12, 16, 12, 8, 4].enumerated()), id: \.offset) { index, height in
                     let live = phase == .listening && !reduceMotion
                     let alternate = index.isMultiple(of: 2)
                     Capsule()
-                        .fill(phase == .listening ? Color.accentColor : Color.primary)
+                        .fill(fill)
                         .frame(width: 1.6, height: height + (live && alternate ? 4 * level : 0))
                         .offset(y: live && alternate ? (index.isMultiple(of: 4) ? -2 : 2) * level : 0)
                 }
             }
             .frame(width: 22, height: 21)
             if phase == .listening {
-                Circle().fill(Color.accentColor).frame(width: 4, height: 4)
+                Circle().fill(.tint).frame(width: 4, height: 4)
                     .offset(x: 2)
             }
         }
@@ -197,7 +199,7 @@ public struct DirectiveCommandFeedback: View {
             } else if let status = session.statusLabel {
                 Text(engine.commandBusy ? progress?.activeStep ?? status : status)
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(session.phase == .listening ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(session.phase == .listening ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                     .lineLimit(textSize.isAccessibilitySize ? nil : 1)
             } else if let idleSuggestion {
                 Text(idleSuggestion).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -217,7 +219,7 @@ public struct DirectiveCommandFeedback: View {
         Label(result.spokenSummary, systemImage: "checkmark")
             .font(.caption.weight(.medium))
             .lineLimit(textSize.isAccessibilitySize ? nil : 1)
-            .foregroundStyle(emphasized == result.id ? Color.accentColor : Color.primary)
+            .foregroundStyle(emphasized == result.id ? AnyShapeStyle(.tint) : AnyShapeStyle(.foreground))
             .accessibilityLabel(result.spokenSummary)
             .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 4)))
     }
