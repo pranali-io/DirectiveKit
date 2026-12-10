@@ -154,10 +154,8 @@ import Observation
             DirectiveExecutionResult(command: $0, status: .superseded, spokenSummary: "Superseded", waveIndex: -1)
         }
 
-        var wasCancelled = false
         for (waveIndex, wave) in waves.enumerated() {
             if Task.isCancelled {
-                wasCancelled = true
                 break
             }
             if wave.count == 1 {
@@ -180,41 +178,8 @@ import Observation
         }
 
         lastResults = results
-        let elapsed = ContinuousClock.now - startClock
-        let waveMs = Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
-        DirectiveTelemetry.shared.emit(.waveExecuted(intentCategory: intentCat, actionCount: results.count, latencyMs: waveMs))
-
-        if Task.isCancelled { wasCancelled = true }
-        let executedCount = results.filter { $0.status == .executed || $0.status == .clamped }.count
-        let blockedCount = results.filter { $0.status == .blockedBySafety || $0.status == .confirmationRequired }.count
-        let failedCount = results.filter { $0.status == .failed || $0.status == .notFound }.count
-        let outcome: String = {
-            if plan.commands.isEmpty { return "no_match" }
-            if wasCancelled { return executedCount > 0 ? "partial_cancelled" : "cancelled" }
-            if blockedCount > 0 && executedCount == 0 { return "blocked" }
-            if failedCount > 0 && executedCount == 0 { return "failed" }
-            if blockedCount > 0 || failedCount > 0 { return "partial" }
-            return "succeeded"
-        }()
-        let hasDelta = plan.commands.contains {
-            if case .delta = $0.value { return true }
-            return false
-        }
-        DirectiveTelemetry.shared.emit(.intentTrace(DirectiveStructuralIntentTrace(
-            intentCategory: intentCat,
-            brainKind: String(describing: plan.brainSource),
-            commandCount: plan.commands.count,
-            waveCount: waves.count,
-            supersededCount: superseded.count,
-            actionIDs: plan.commands.map(\.actionID),
-            hasCompoundBarrier: plan.commands.contains(where: \.waitForPrevious) || waves.count > 1,
-            hasRelativeDelta: hasDelta,
-            hasUndoOrCheckpoint: plan.commands.contains { $0.isUndo || $0.checkpointName != nil },
-            blockedCount: blockedCount,
-            failedCount: failedCount,
-            latencyMs: waveMs,
-            outcome: outcome
-        )))
+        reportExecution(plan, results: results, waveCount: waves.count, supersededCount: superseded.count,
+                        startClock: startClock, intentCategory: intentCat)
         let confirmedSummaries = results
             .filter { $0.status == .executed || $0.status == .clamped }
             .map(\.spokenSummary)
@@ -237,6 +202,8 @@ import Observation
         isContextCurrent: @MainActor () -> Bool = { true },
         onProgress: @MainActor (DirectiveJourneyProgress) -> Void = { _ in }
     ) async -> [DirectiveExecutionResult] {
+        let startClock = ContinuousClock.now
+        let intentCategory = DirectiveIntentCategory.classify(commands: plan.commands)
         // Bind targets at submission, even if another run is already in progress.
         let commands = plan.commands.flatMap { command -> [DirectiveCommand] in
             guard command.scope == "*", !command.isUndo, command.checkpointName == nil else { return [command] }
@@ -291,12 +258,56 @@ import Observation
         }
 
         lastResults = results
+        reportExecution(plan, results: results, waveCount: results.count, supersededCount: 0,
+                        startClock: startClock, intentCategory: intentCategory)
         if Task.isCancelled {
             for step in results where step.status == .confirmationRequired {
                 dismissPendingConfirmation(step.command.id)
             }
         }
         return results
+    }
+
+    private func reportExecution(
+        _ plan: DirectivePlan, results: [DirectiveExecutionResult], waveCount: Int, supersededCount: Int,
+        startClock: ContinuousClock.Instant, intentCategory: DirectiveIntentCategory
+    ) {
+        let elapsed = ContinuousClock.now - startClock
+        let latencyMs = Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
+        let reached = results.filter { $0.status != .superseded }
+        let telemetry = DirectiveTelemetry.shared
+        telemetry.emit(.waveExecuted(intentCategory: intentCategory, actionCount: reached.count, latencyMs: latencyMs))
+
+        guard telemetry.isInteractionSharingEnabled() else { return }
+        let executedCount = reached.filter { [.executed, .clamped].contains($0.status) }.count
+        let blockedCount = reached.filter { [.blockedBySafety, .confirmationRequired, .clamped].contains($0.status) }.count
+        let failedCount = reached.filter { [.failed, .notFound].contains($0.status) }.count
+        let outcome: String
+        if plan.commands.isEmpty { outcome = "no_match" }
+        else if Task.isCancelled { outcome = executedCount > 0 ? "partial_cancelled" : "cancelled" }
+        else if blockedCount > 0 && executedCount == 0 { outcome = "blocked" }
+        else if failedCount > 0 && executedCount == 0 { outcome = "failed" }
+        else if blockedCount > 0 || failedCount > 0 { outcome = "partial" }
+        else { outcome = "succeeded" }
+
+        telemetry.emit(.intentTrace(DirectiveStructuralIntentTrace(
+            intentCategory: intentCategory,
+            brainKind: plan.brainSource,
+            commandCount: plan.commands.count,
+            waveCount: waveCount,
+            supersededCount: supersededCount,
+            actionIDs: plan.commands.map(\.actionID).filter { $0 != DirectiveJourney.unresolvedAction },
+            hasCompoundBarrier: plan.commands.contains(where: \.waitForPrevious) || waveCount > 1,
+            hasRelativeDelta: plan.commands.contains {
+                if case .delta = $0.value { return true }
+                return false
+            },
+            hasUndoOrCheckpoint: plan.commands.contains { $0.isUndo || $0.checkpointName != nil },
+            blockedCount: blockedCount,
+            failedCount: failedCount,
+            latencyMs: latencyMs,
+            outcome: outcome
+        )))
     }
 
     public func dismissPendingConfirmation(_ id: UUID) {

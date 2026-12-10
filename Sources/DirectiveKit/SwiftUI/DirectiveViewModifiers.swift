@@ -182,9 +182,14 @@ import SwiftUI
         defer { commandBusy = false }
         commandProgress = nil
         lastUtterance = utterance
+        let startClock = ContinuousClock.now
         let request = DirectiveJourneyRequest(utterance)
         let plan = hybridBrain.deterministic.plan(utterance: request.utterance, registry: registry,
                                                    memory: memory, preservingGaps: true)
+        let elapsed = ContinuousClock.now - startClock
+        let latencyMs = Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
+        DirectiveTelemetry.shared.emit(.interpreted(intentCategory: DirectiveIntentCategory.classify(commands: plan.commands),
+                                                     brainKind: plan.brainSource, latencyMs: latencyMs))
         lastStatusSummary = "Running"
         let results = await pipeline.executeJourney(plan, pace: request.pace, isContextCurrent: {
             self.commandContext?() == context

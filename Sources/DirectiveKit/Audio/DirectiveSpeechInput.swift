@@ -96,17 +96,22 @@ import Speech
         guard activeSessionID == sessionID else { return false }
         switch speechStatus {
         case .authorized:
+            DirectiveTelemetry.shared.emit(.permissionObserved(kind: "speech", status: "authorized"))
             break
         case .denied:
+            DirectiveTelemetry.shared.emit(.permissionObserved(kind: "speech", status: "denied"))
             return reject(.speechPermissionDenied, "Allow microphone and speech recognition in Settings", sessionID: sessionID)
         case .restricted:
+            DirectiveTelemetry.shared.emit(.permissionObserved(kind: "speech", status: "restricted"))
             return reject(.speechPermissionRestricted, "Speech recognition is restricted", sessionID: sessionID)
         default:
+            DirectiveTelemetry.shared.emit(.permissionObserved(kind: "speech", status: "not_determined"))
             return reject(.speechPermissionUnavailable, "Speech permission is unavailable", sessionID: sessionID)
         }
 
         let microphoneAllowed = await Self.requestMicrophoneAuthorization()
         guard activeSessionID == sessionID else { return false }
+        DirectiveTelemetry.shared.emit(.permissionObserved(kind: "microphone", status: microphoneAllowed ? "authorized" : "denied"))
         guard microphoneAllowed else {
             return reject(.microphonePermissionDenied, "Allow microphone and speech recognition in Settings", sessionID: sessionID)
         }
@@ -121,12 +126,14 @@ import Speech
                 activatedAudioSession = true
             }
         } catch {
+            DirectiveTelemetry.shared.emit(.fault(stage: "audio_session_activate", errorCode: "audio_engine_failed", brainKind: nil))
             return reject(.audioSessionActivationFailed, "Audio session unavailable", sessionID: sessionID)
         }
         #endif
 
         let rec = SFSpeechRecognizer(locale: Locale(identifier: "en-US")) ?? SFSpeechRecognizer()
         guard let rec, rec.isAvailable else {
+            DirectiveTelemetry.shared.emit(.fault(stage: "speech_recognizer_init", errorCode: "directive_speech_failed", brainKind: nil))
             return reject(.speechServiceUnavailable, "Speech recognizer unavailable", sessionID: sessionID)
         }
         guard !requireOnDevice || rec.supportsOnDeviceRecognition else {
@@ -158,10 +165,12 @@ import Speech
         do {
             try audioEngine.start()
         } catch {
+            DirectiveTelemetry.shared.emit(.fault(stage: "audio_engine_start", errorCode: "audio_engine_failed", brainKind: nil))
             return reject(.audioEngineStartFailed, "Microphone start failed", sessionID: sessionID)
         }
 
         isListening = true
+        DirectiveTelemetry.shared.emit(.captureStarted(inputMode: listeningMode == .briefDictation ? "brief_dictation" : "voice"))
         recognitionTask = rec.recognitionTask(with: request) { [weak self] result, error in
             let text = result?.bestTranscription.formattedString
             let isFinal = result?.isFinal == true
@@ -177,6 +186,7 @@ import Speech
                 }
                 if isFinal || hasError {
                     if hasError {
+                        DirectiveTelemetry.shared.emit(.fault(stage: "speech_recognition_task", errorCode: "directive_speech_failed", brainKind: nil))
                         DirectiveDiagnostics.record(.transcriptionFailed)
                         if text == nil { self.authorizationSummary = "Speech recognition ended" }
                     }
