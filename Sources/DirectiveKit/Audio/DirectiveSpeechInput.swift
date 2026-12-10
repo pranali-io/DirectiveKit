@@ -382,7 +382,7 @@ enum DirectiveCaptureFailure: Sendable {
 
     private nonisolated static func classifyCommandFailure(_ error: any Error) -> DirectiveCaptureFailure {
         let error = error as NSError
-        switch (error.domain, error.code) {
+        return switch (error.domain, error.code) {
         case ("kLSRErrorDomain", 201): .dictationDisabled
         case ("kAFAssistantErrorDomain", 1110): .noSpeech
         default: .unavailable
