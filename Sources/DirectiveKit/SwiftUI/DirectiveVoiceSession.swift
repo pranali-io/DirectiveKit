@@ -105,6 +105,8 @@ import Observation
         }
     }
 
+    func ownsScene(_ owner: UUID) -> Bool { sceneOwner == owner }
+
     func updateScene(active: Bool, enabled: Bool, background: Bool = false, owner: UUID) {
         if active && enabled {
             sceneOwner = owner

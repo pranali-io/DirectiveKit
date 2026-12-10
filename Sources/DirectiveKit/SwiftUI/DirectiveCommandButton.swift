@@ -2,6 +2,8 @@ import SwiftUI
 #if os(iOS)
 import AVFoundation
 import UIKit
+#else
+import AppKit
 #endif
 
 /// A foreground entry point for spoken or typed directives.
@@ -137,10 +139,14 @@ public struct DirectiveCommandFeedback: View {
             if session.phase == .typing {
                 HStack(spacing: 5) {
                     Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                    #if os(macOS)
+                    DirectiveToolbarCommandField(text: Bindable(session).draft, submit: session.submitDraft)
+                    #else
                     TextField("Type a command", text: Bindable(session).draft)
                         .focused($inputFocused)
                         .onSubmit(session.submitDraft)
                         .accessibilityIdentifier("directive.input")
+                    #endif
                     Button("Run", systemImage: "arrow.right.circle.fill", action: session.submitDraft)
                         .labelStyle(.iconOnly)
                         .disabled(session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -268,7 +274,9 @@ private struct DirectiveVoiceLifecycle: ViewModifier {
         let session = engine.voiceSession
         let active = scenePhase == .active
         #if os(macOS)
-        let eligible = enabled && appearsActive
+        let permissionHandoff = session.ownsScene(sceneOwner) &&
+            (session.showsPermissionGuide || session.phase == .requesting)
+        let eligible = enabled && (appearsActive || permissionHandoff)
         #else
         let eligible = enabled
         #endif
@@ -319,3 +327,58 @@ private struct DirectiveVoiceLifecycle: ViewModifier {
             #endif
     }
 }
+
+#if os(macOS)
+/// A toolbar accessory has its own AppKit focus chain. Select its field editor
+/// when the field is attached, after SwiftUI inserts the typing state.
+private struct DirectiveToolbarCommandField: NSViewRepresentable {
+    @Binding var text: String
+    let submit: @MainActor () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = CommandTextField()
+        field.placeholderString = "Type a command"
+        field.controlSize = .small
+        field.lineBreakMode = .byTruncatingTail
+        field.usesSingleLineMode = true
+        field.setAccessibilityIdentifier("directive.input")
+        field.delegate = context.coordinator
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if field.stringValue != text { field.stringValue = text }
+    }
+
+    @MainActor final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: DirectiveToolbarCommandField
+
+        init(_ parent: DirectiveToolbarCommandField) { self.parent = parent }
+
+        func controlTextDidChange(_ notification: Notification) {
+            if let field = notification.object as? NSTextField { parent.text = field.stringValue }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
+            parent.text = textView.string
+            parent.submit()
+            return true
+        }
+    }
+
+    @MainActor private final class CommandTextField: NSTextField {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            Task { @MainActor [weak self, weak window] in
+                guard let self, let window, self.window === window else { return }
+                window.makeFirstResponder(self)
+            }
+        }
+    }
+}
+#endif
