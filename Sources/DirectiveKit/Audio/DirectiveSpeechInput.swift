@@ -74,6 +74,7 @@ import Speech
         let auth = await Self.requestSpeechAuthorizationNonisolated()
         guard activeSessionID == sessionID else { return false }
         authorizationSummary = auth ? "Authorized" : "Denied"
+        DirectiveTelemetry.shared.emit(.permissionObserved(kind: "speech", status: auth ? "authorized" : "denied"))
         guard auth else {
             activeSessionID = nil
             return false
@@ -86,6 +87,7 @@ import Speech
             try session.setActive(true)
         } catch {
             authorizationSummary = "Audio session unavailable"
+            DirectiveTelemetry.shared.emit(.fault(stage: "audio_session_activate", errorCode: "audio_engine_failed", brainKind: nil))
             teardown(sessionID: sessionID, dispatch: false)
             return false
         }
@@ -94,6 +96,7 @@ import Speech
         let rec = SFSpeechRecognizer(locale: Locale(identifier: "en-US")) ?? SFSpeechRecognizer()
         guard let rec, rec.isAvailable else {
             authorizationSummary = "Speech recognizer unavailable"
+            DirectiveTelemetry.shared.emit(.fault(stage: "speech_recognizer_init", errorCode: "directive_speech_failed", brainKind: nil))
             teardown(sessionID: sessionID, dispatch: false)
             return false
         }
@@ -116,15 +119,17 @@ import Speech
             try audioEngine.start()
         } catch {
             authorizationSummary = "Microphone start failed"
+            DirectiveTelemetry.shared.emit(.fault(stage: "audio_engine_start", errorCode: "audio_engine_failed", brainKind: nil))
             teardown(sessionID: sessionID, dispatch: false)
             return false
         }
 
         isListening = true
+        DirectiveTelemetry.shared.emit(.captureStarted(inputMode: String(describing: listeningMode)))
         recognitionTask = rec.recognitionTask(with: request) { [weak self] result, error in
             let text = result?.bestTranscription.formattedString
             let isFinal = result?.isFinal == true
-            let hasError = error != nil
+            let errCode: Int? = (error as NSError?)?.code
             Task { @MainActor [weak self] in
                 guard let self, self.activeSessionID == sessionID else { return }
                 if let text {
@@ -132,7 +137,10 @@ import Speech
                     self.onPartialUtterance?(text)
                     self.armSilenceFinalize(sessionID: sessionID)
                 }
-                if isFinal || hasError {
+                if let errCode, !isFinal {
+                    DirectiveTelemetry.shared.emit(.fault(stage: "speech_recognition_task_\(errCode)", errorCode: "directive_speech_failed", brainKind: nil))
+                }
+                if isFinal || errCode != nil {
                     self.teardown(sessionID: sessionID, dispatch: isFinal)
                 }
             }

@@ -13,7 +13,10 @@ let package = Package(
     targets: [
         .target(
             name: "DirectiveKit",
-            path: "Sources/DirectiveKit"
+            path: "Sources/DirectiveKit",
+            resources: [
+                .process("Resources/PrivacyInfo.xcprivacy")
+            ]
         ),
         .testTarget(
             name: "DirectiveKitTests",

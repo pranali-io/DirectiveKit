@@ -86,8 +86,13 @@ import SwiftUI
     @discardableResult
     public func process(utterance: String) async -> [DirectiveExecutionResult] {
         lastUtterance = utterance
+        let startClock = ContinuousClock.now
         do {
             let plan = try await hybridBrain.interpret(utterance: utterance, registry: registry, memory: memory)
+            let elapsed = ContinuousClock.now - startClock
+            let ms = Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
+            let cat = DirectiveIntentCategory.classify(commands: plan.commands)
+            DirectiveTelemetry.shared.emit(.interpreted(intentCategory: cat, brainKind: plan.brainSource, latencyMs: ms))
             if plan.commands.isEmpty {
                 lastStatusSummary = "Not recognized"
                 return []
@@ -95,6 +100,7 @@ import SwiftUI
             return await pipeline.execute(plan)
         } catch {
             lastStatusSummary = "Voice error"
+            DirectiveTelemetry.shared.emit(.fault(stage: "interpret", errorCode: "directive_brain_failed", brainKind: brainPreference.rawValue))
             return []
         }
     }

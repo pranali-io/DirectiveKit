@@ -144,6 +144,8 @@ import Observation
     public func execute(_ plan: DirectivePlan) async -> [DirectiveExecutionResult] {
         await acquireScheduler()
         defer { releaseScheduler() }
+        let startClock = ContinuousClock.now
+        let intentCat = DirectiveIntentCategory.classify(commands: plan.commands)
 
         let (waves, superseded) = planWaves(from: plan.commands)
         onLog?("DirectivePipeline start brain=\(plan.brainSource) cmds=\(plan.commands.count) waves=\(waves.count) superseded=\(superseded.count)")
@@ -174,6 +176,9 @@ import Observation
         }
 
         lastResults = results
+        let elapsed = ContinuousClock.now - startClock
+        let waveMs = Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
+        DirectiveTelemetry.shared.emit(.waveExecuted(intentCategory: intentCat, actionCount: results.count, latencyMs: waveMs))
         let confirmedSummaries = results
             .filter { $0.status == .executed || $0.status == .clamped }
             .map(\.spokenSummary)
@@ -272,6 +277,7 @@ import Observation
                 let outcome = try await entry.handler(inv)
                 if outcome.succeeded {
                     memory.removeChange(id: previous.id)
+                    DirectiveTelemetry.shared.emit(.undone(waveDepth: waveIndex + 1))
                 }
                 onLog?("DirectivePipeline undo \(previous.actionID) -> \(previous.previousValue) ok=\(outcome.succeeded)")
                 return DirectiveExecutionResult(
@@ -281,6 +287,7 @@ import Observation
                     waveIndex: waveIndex
                 )
             } catch {
+                DirectiveTelemetry.shared.emit(.fault(stage: "undo_action", errorCode: "directive_action_failed", brainKind: nil))
                 return DirectiveExecutionResult(command: cmd, status: .failed, spokenSummary: "Undo failed", waveIndex: waveIndex)
             }
         }
@@ -327,6 +334,7 @@ import Observation
             return DirectiveExecutionResult(command: cmd, status: status, spokenSummary: outcome.spokenSummary, waveIndex: waveIndex)
         } catch {
             onLog?("DirectivePipeline wave=\(waveIndex) \(entry.descriptor.qualifiedKey) error")
+            DirectiveTelemetry.shared.emit(.fault(stage: "execute_action", errorCode: "directive_action_failed", brainKind: nil))
             return DirectiveExecutionResult(command: cmd, status: .failed, spokenSummary: "\(entry.descriptor.title) failed", waveIndex: waveIndex)
         }
     }
