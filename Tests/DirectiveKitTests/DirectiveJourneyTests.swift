@@ -75,6 +75,35 @@ import Testing
     #expect(DirectiveJourneyRequest("Open settings right now").pace == .immediate)
 }
 
+@MainActor
+@Test func effectAwareJourneyPausesAfterDisplayAndFastSkipsThePause() async {
+    let registry = DirectiveRegistry()
+    let pipeline = DirectivePipeline(registry: registry, memory: DirectiveMemory())
+    let pause: Duration = .milliseconds(70)
+    var times: [ContinuousClock.Instant] = []
+
+    for (id, presentation) in [("change", DirectiveActionPresentation.change), ("show", .display), ("finish", .change)] {
+        registry.register(.init(id: id, presentation: presentation)) { _ in
+            times.append(.now)
+            return .init(spokenSummary: id)
+        }
+    }
+    let plan = DirectivePlan(utterance: "change then show then finish",
+                             commands: ["change", "show", "finish"].map { DirectiveCommand(actionID: $0) },
+                             brainSource: "test")
+    let guided = await pipeline.executeJourney(plan, guidedStepDelay: pause, effectAwarePacing: true)
+    #expect(guided.map(\.status) == [.executed, .executed, .executed])
+    try? #require(times.count == 3)
+    guard times.count == 3 else { return }
+    #expect(times[1].duration(to: times[2]) >= pause)
+
+    times = []
+    let fast = await pipeline.executeJourney(plan, pace: .immediate, guidedStepDelay: .seconds(3), effectAwarePacing: true)
+    #expect(fast.map(\.status) == [.executed, .executed, .executed])
+    guard times.count == 3 else { return }
+    #expect(times[1].duration(to: times[2]) < .seconds(2))
+}
+
 @MainActor private final class JourneyScene {
     var id = "one"
 }

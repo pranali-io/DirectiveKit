@@ -1,271 +1,321 @@
 import SwiftUI
 #if os(iOS)
+import AVFoundation
 import UIKit
 #endif
 
-/// A single toolbar entry point for speaking, typing and reviewing an ordered command.
+/// A foreground entry point for spoken or typed directives.
 public struct DirectiveCommandButton: View {
     private let engine: DirectiveEngine
     private let suggestion: String?
     private let showSuggestionInToolbar: Bool
+    private let showsFeedback: Bool
+    private let managesSceneLifecycle: Bool
 
-    @Environment(\.openURL) private var openURL
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var presented = false
-    @State private var openingCapture = false
-    @State private var finalizingCapture = false
-    @State private var draft = ""
-    @State private var speechError: String?
-    @State private var captureContext: String?
-
-    public init(engine: DirectiveEngine, suggestion: String? = nil, showSuggestionInToolbar: Bool = false) {
+    public init(
+        engine: DirectiveEngine, suggestion: String? = nil, showSuggestionInToolbar: Bool = false,
+        showsFeedback: Bool = true, managesSceneLifecycle: Bool = true
+    ) {
         self.engine = engine
         self.suggestion = suggestion
         self.showSuggestionInToolbar = showSuggestionInToolbar
+        self.showsFeedback = showsFeedback
+        self.managesSceneLifecycle = managesSceneLifecycle
     }
 
     public var body: some View {
-        toolbarButton
-            .popover(isPresented: $presented, arrowEdge: .top) { panelContent }
-            .onChange(of: presented) { _, active in
-                if !active { endCapture(commit: false) }
-            }
-            .onChange(of: scenePhase) { _, phase in
-                if phase == ScenePhase.background {
-                    endCapture(commit: false)
-                    engine.cancelCommand()
-                }
-            }
-            .onChange(of: engine.commandPanelCloseCount) { _, _ in presented = false }
-            .onChange(of: engine.speech.finalTranscript) { _, final in
-                if !final.isEmpty {
-                    if engine.commandContext?() == captureContext {
-                        draft = final
-                    } else {
-                        speechError = "The original target changed"
-                    }
-                }
-            }
+        if managesSceneLifecycle {
+            control.directiveVoiceLifecycle(engine: engine)
+        } else {
+            control
+        }
     }
 
-    private var toolbarButton: some View {
-        Button {
-            presented.toggle()
-        } label: {
-            HStack(spacing: 7) {
-                Image(systemName: engine.commandBusy ? "ellipsis.circle" : "waveform")
-                    .font(.body.weight(.medium))
-                if showSuggestionInToolbar, let suggestion {
-                    Text(suggestion)
-                        .font(.subheadline)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .foregroundStyle(.secondary)
+    private var control: some View {
+        HStack(spacing: 5) {
+            waveformButton
+            if showsFeedback && (engine.voiceSession.hasInlineContent || showSuggestionInToolbar) {
+                DirectiveCommandFeedback(engine: engine, idleSuggestion: showSuggestionInToolbar ? suggestion : nil)
+            }
+        }
+    }
+
+    private var waveformButton: some View {
+        let session = engine.voiceSession
+        let typing = session.phase == .typing
+        let label = engine.commandBusy ? "Stop command" :
+            session.phase == .listening ? "Stop listening" : typing ? "Voice input" : "Voice commands"
+        return Button(action: session.primaryAction) {
+            Group {
+                if engine.commandBusy {
+                    Image(systemName: "stop.fill").font(.caption.weight(.semibold))
+                } else {
+                    DirectiveWaveform(phase: session.phase, level: engine.speech.inputLevel)
                 }
             }
             #if os(iOS)
             .frame(minWidth: 44, minHeight: 44)
+            #else
+            .frame(minWidth: 26, minHeight: 24)
             #endif
             .contentShape(Rectangle())
         }
-        .help(suggestion ?? "Voice Commands")
-        .accessibilityLabel("Voice Commands")
-        .accessibilityHint(suggestion ?? "Speak or type a command")
+        .buttonStyle(.plain)
+        .opacity(session.canUsePrimaryAction ? 1 : 0.6)
+        .highPriorityGesture(
+            TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { result in
+                switch result {
+                case .first: session.openTyping()
+                case .second: session.primaryAction()
+                }
+            },
+            including: .all
+        )
+        .help(suggestion ?? "Speak or type a command")
+        .accessibilityLabel(label)
+        .accessibilityValue(session.statusLabel ?? "")
+        .accessibilityHint("Type Command is also available")
+        .accessibilityAction(named: Text("Type Command"), session.openTyping)
         .accessibilityIdentifier("directive.command")
-    }
-
-    private var panelContent: some View {
-        ScrollView {
-            commandPanel
-                .padding(18)
+        .contextMenu {
+            Button("Type Command", systemImage: "keyboard", action: session.openTyping)
         }
-        #if os(iOS)
-        .frame(idealWidth: 310, maxWidth: 380, maxHeight: 420)
-        .presentationCompactAdaptation(.popover)
-        #else
-        .frame(width: 355)
-        .frame(maxHeight: 380)
-        #endif
     }
+}
 
-    private var commandPanel: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if let suggestion, draft.isEmpty, !engine.commandBusy, !engine.speech.isListening {
-                Button {
-                    draft = suggestion
-                } label: {
-                    Label(suggestion, systemImage: "text.bubble")
-                        .multilineTextAlignment(.leading)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.accentColor)
-                .accessibilityHint("Fills in an example command")
-                .accessibilityIdentifier("directive.suggestion")
-            }
+private struct DirectiveWaveform: View {
+    let phase: DirectiveVoiceSession.Phase
+    let level: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-            if finalizingCapture {
-                ProgressView("Transcribing")
-            } else if engine.speech.isListening {
-                HStack(spacing: 10) {
-                    waveform
-                    Text("Listening").font(.subheadline.weight(.medium))
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Listening")
-                if !engine.speech.liveTranscript.isEmpty {
-                    Text(engine.speech.liveTranscript).textSelection(.enabled)
-                }
-                HStack {
-                    Button("Cancel") { endCapture(commit: false) }
-                        .accessibilityIdentifier("directive.cancel")
-                    Spacer()
-                    Button("Finish") { endCapture(commit: true) }
-                        .buttonStyle(.borderedProminent)
-                        .accessibilityIdentifier("directive.finish")
-                }
-            } else {
-                TextField("Speak or type a command", text: $draft, axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
-                    .lineLimit(1...4)
-                    .accessibilityIdentifier("directive.input")
-                    .disabled(engine.commandBusy)
-                    .onSubmit(runDraft)
-
-                HStack {
-                    Button {
-                        openCapture()
-                    } label: {
-                        Label("Speak", systemImage: "mic")
-                    }
-                    .disabled(openingCapture || engine.commandBusy)
-                    .accessibilityIdentifier("directive.speak")
-                    Spacer()
-                    if engine.commandBusy {
-                        Button("Stop") { engine.cancelCommand() }
-                            .accessibilityIdentifier("directive.cancel")
-                    } else {
-                        Button("Run", action: runDraft)
-                            .buttonStyle(.borderedProminent)
-                            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            .accessibilityIdentifier("directive.run")
-                    }
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            HStack(spacing: 1.6) {
+                ForEach(Array([4.0, 8, 12, 16, 12, 8, 4].enumerated()), id: \.offset) { index, height in
+                    let live = phase == .listening && !reduceMotion
+                    let alternate = index.isMultiple(of: 2)
+                    Capsule()
+                        .fill(phase == .listening ? Color.accentColor : Color.primary)
+                        .frame(width: 1.6, height: height + (live && alternate ? 4 * level : 0))
+                        .offset(y: live && alternate ? (index.isMultiple(of: 4) ? -2 : 2) * level : 0)
                 }
             }
-
-            if let speechError {
-                Text(speechError).font(.footnote).foregroundStyle(.secondary)
-                #if os(iOS)
-                if speechError == "Allow microphone and speech recognition in Settings",
-                   let url = URL(string: UIApplication.openSettingsURLString) {
-                    Button("Open Settings") {
-                        openURL(url) { accepted in
-                            if !accepted { DirectiveDiagnostics.record(.appSettingsOpenFailed) }
-                        }
-                    }
-                }
-                #endif
-            }
-            if let progress = engine.commandProgress {
-                report(progress)
-            } else if engine.commandBusy {
-                ProgressView("Preparing")
+            .frame(width: 22, height: 21)
+            if phase == .armed || phase == .listening {
+                Circle().fill(Color.accentColor).frame(width: 4, height: 4)
+                    .offset(x: 2)
             }
         }
-        #if os(iOS)
-        .buttonStyle(.bordered)
-        .controlSize(.large)
-        #endif
-    }
-
-    private var waveform: some View {
-        HStack(spacing: 3) {
-            ForEach(Array([0.30, 0.58, 0.85, 1, 0.72, 0.49, 0.25].enumerated()), id: \.offset) { _, weight in
-                Capsule()
-                    .fill(Color.accentColor)
-                    .frame(width: 3, height: 4 + 24 * weight * (reduceMotion ? 0.4 : engine.speech.inputLevel))
-            }
-        }
-        .frame(height: 28)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: level)
         .accessibilityHidden(true)
     }
+}
 
-    private func report(_ progress: DirectiveJourneyProgress) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let step = progress.activeStep {
-                ProgressView(step)
-                    .controlSize(.small)
-            }
-            ForEach(progress.results) { result in
-                Label(result.spokenSummary, systemImage: result.status == .executed ? "checkmark.circle" : "exclamationmark.circle")
-                    .font(.subheadline)
-            }
-            if !engine.commandBusy, progress.results.count < progress.totalSteps {
-                Text("\(progress.totalSteps - progress.results.count) remaining")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            if engine.commandConfirmation != nil {
-                HStack {
-                    Button("Cancel") { engine.dismissCommandConfirmation() }
+/// Status, readbacks and typed recovery can share the button's row or occupy a
+/// separate inline position chosen by the host app.
+public struct DirectiveCommandFeedback: View {
+    private let engine: DirectiveEngine
+    private let maxResults: Int
+    private let idleSuggestion: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var textSize
+    @FocusState private var inputFocused: Bool
+    @State private var emphasized: UUID?
+
+    public init(engine: DirectiveEngine, maxResults: Int = 1, idleSuggestion: String? = nil) {
+        self.engine = engine
+        self.maxResults = max(1, maxResults)
+        self.idleSuggestion = idleSuggestion
+    }
+
+    public var body: some View {
+        let session = engine.voiceSession
+        let progress = engine.commandProgress
+        let receipts = session.showsResults ? Array((progress?.results ?? []).filter { $0.status == .executed }.suffix(maxResults)) : []
+        VStack(alignment: .leading, spacing: 3) {
+            if session.phase == .typing {
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                    TextField("Type a command", text: Bindable(session).draft)
+                        .focused($inputFocused)
+                        .onSubmit(session.submitDraft)
+                        .accessibilityIdentifier("directive.input")
+                    Button("Run", systemImage: "arrow.right.circle.fill", action: session.submitDraft)
+                        .labelStyle(.iconOnly)
+                        .disabled(session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("directive.run")
+                    Button("Close text input", systemImage: "xmark", action: session.dismissTyping)
+                        .labelStyle(.iconOnly)
+                        .keyboardShortcut(.cancelAction)
+                }
+                .buttonStyle(.plain)
+                .task { inputFocused = true }
+                if let message = session.message {
+                    Text(message).font(.caption).foregroundStyle(.secondary)
+                }
+                if session.offersSettings {
+                    Button("Open Settings", action: openPermissionSettings)
+                        .font(.caption)
+                }
+            } else if let confirmation = engine.commandConfirmation {
+                Text(confirmation.spokenSummary).font(.caption)
+                HStack(spacing: 10) {
+                    Button("Cancel") {
+                        engine.dismissCommandConfirmation()
+                        session.dismissFeedback()
+                    }
                     Button("Confirm step") {
                         Task { await engine.confirmCommandStep() }
                     }
-                    .buttonStyle(.borderedProminent)
                 }
-                .disabled(engine.commandBusy)
+                .font(.caption)
+            } else if let blocked = session.blocked {
+                Label(blocked.spokenSummary, systemImage: "exclamationmark.circle")
+                    .font(.caption.weight(.medium))
+                if let last = receipts.last { receipt(last) }
+                HStack(spacing: 8) {
+                    if let progress, progress.totalSteps > progress.results.count {
+                        Text("\(progress.totalSteps - progress.results.count) remaining")
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("Type command", action: session.openTyping)
+                    Button("Dismiss", systemImage: "xmark", action: session.dismissFeedback)
+                        .labelStyle(.iconOnly)
+                }
+                .font(.caption2)
+            } else if !receipts.isEmpty && session.phase != .listening && session.phase != .finalizing {
+                ForEach(receipts, content: receipt)
+            } else if let message = session.message {
+                Text(message).font(.caption).foregroundStyle(.secondary)
+            } else if let status = session.statusLabel {
+                Text(engine.commandBusy ? progress?.activeStep ?? status : status)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(session.phase == .listening ? Color.accentColor : Color.secondary)
+                    .lineLimit(textSize.isAccessibilitySize ? nil : 1)
+            } else if let idleSuggestion {
+                Text(idleSuggestion).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: receipts.map(\.id))
+        .task(id: receipts.last?.id) {
+            guard let id = receipts.last?.id, !reduceMotion else { return }
+            do { try await Task.sleep(for: .milliseconds(2_650)) } catch { return }
+            emphasized = id
         }
         .accessibilityIdentifier("directive.progress")
     }
 
-    private func runDraft() {
-        guard !engine.commandBusy else { return }
-        speechError = nil
-        engine.submitCommand(draft)
+    private func receipt(_ result: DirectiveExecutionResult) -> some View {
+        Label(result.spokenSummary, systemImage: "checkmark")
+            .font(.caption.weight(.medium))
+            .lineLimit(textSize.isAccessibilitySize ? nil : 1)
+            .foregroundStyle(emphasized == result.id ? Color.accentColor : Color.primary)
+            .accessibilityLabel(result.spokenSummary)
+            .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 4)))
     }
 
-    private func openCapture() {
-        guard !openingCapture else { return }
-        speechError = nil
-        openingCapture = true
-        captureContext = engine.commandContext?()
-        engine.speech.automaticallyFinishesOnSilence = false
-        Task { @MainActor in
-            defer { openingCapture = false }
-            let started = await engine.speech.start(requireOnDevice: true)
-            if !started, presented {
-                speechError = engine.speech.authorizationSummary
-            }
+    private func openPermissionSettings() {
+        #if os(iOS)
+        let destination = UIApplication.openSettingsURLString
+        #else
+        let destination = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
+        #endif
+        guard let url = URL(string: destination) else { return }
+        openURL(url) { opened in
+            if !opened { DirectiveDiagnostics.record(.appSettingsOpenFailed) }
         }
     }
+}
 
-    private func endCapture(commit: Bool) {
-        guard engine.speech.isListening || openingCapture || finalizingCapture else { return }
-        guard commit else {
-            engine.speech.stop(commit: false)
-            engine.speech.automaticallyFinishesOnSilence = true
-            return
-        }
-        guard !finalizingCapture else { return }
-        finalizingCapture = true
-        Task { @MainActor in
-            defer {
-                finalizingCapture = false
-                engine.speech.automaticallyFinishesOnSilence = true
-            }
-            let transcript = await engine.speech.finish()
-            guard presented else { return }
-            guard engine.commandContext?() == captureContext else {
-                speechError = "The original target changed"
-                return
-            }
-            if transcript.isEmpty {
-                speechError = "No speech heard"
-            } else {
-                draft = transcript
-                runDraft()
+/// The opt-in belongs in the host's existing privacy or voice settings.
+public struct DirectiveWakePhraseToggle: View {
+    private let engine: DirectiveEngine
+
+    public init(engine: DirectiveEngine) {
+        self.engine = engine
+    }
+
+    public var body: some View {
+        Toggle(isOn: Binding(get: { engine.voiceSession.wakeEnabled }, set: engine.voiceSession.setWakeEnabled)) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Wake phrase")
+                Text("Say “Hey Directive” while this app is active.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
+        .accessibilityIdentifier("directive.wakePreference")
+    }
+}
+
+public extension View {
+    /// Mount once on a stable scene or window when controls move between routes.
+    func directiveVoiceLifecycle(engine: DirectiveEngine, enabled: Bool = true) -> some View {
+        modifier(DirectiveVoiceLifecycle(engine: engine, enabled: enabled))
+    }
+}
+
+private struct DirectiveVoiceLifecycle: ViewModifier {
+    let engine: DirectiveEngine
+    let enabled: Bool
+    @State private var sceneOwner = UUID()
+    @Environment(\.scenePhase) private var scenePhase
+    #if os(macOS)
+    @Environment(\.appearsActive) private var appearsActive
+    #endif
+
+    func body(content: Content) -> some View {
+        let session = engine.voiceSession
+        let active = scenePhase == .active
+        #if os(macOS)
+        let eligible = enabled && appearsActive
+        #else
+        let eligible = enabled
+        #endif
+        content
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                session.updateScene(active: phase == .active, enabled: eligible, background: phase == .background,
+                                    owner: sceneOwner)
+            }
+            .onChange(of: eligible) { _, current in
+                session.updateScene(active: active, enabled: current, owner: sceneOwner)
+            }
+            .onDisappear { session.updateScene(active: false, enabled: false, owner: sceneOwner) }
+            .sheet(isPresented: Binding(
+                get: { eligible && session.showsPermissionGuide },
+                set: { if !$0 { session.dismissPermissionGuide() } }
+            )) {
+                VStack(alignment: .leading, spacing: 14) {
+                    Label("Voice commands", systemImage: "waveform")
+                        .font(.headline)
+                    Text("Say a command, then pause to run it. This needs microphone and speech access.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Type instead", action: session.openTyping)
+                        Spacer()
+                        Button("Continue", action: session.continuePermissionGuide)
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
+                .padding(24)
+                #if os(iOS)
+                .presentationDetents([.medium])
+                #else
+                .frame(width: 380)
+                #endif
+            }
+            #if os(iOS)
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+                .receive(on: RunLoop.main)) { notification in
+                guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+                session.setSystemInterrupted(type == .began)
+            }
+            .onChange(of: session.phase) { _, phase in
+                if phase == .listening, UIAccessibility.isVoiceOverRunning {
+                    UIAccessibility.post(notification: .announcement, argument: "Listening")
+                }
+            }
+            #endif
     }
 }

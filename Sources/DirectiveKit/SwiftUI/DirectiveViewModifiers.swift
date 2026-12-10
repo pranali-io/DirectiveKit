@@ -31,14 +31,17 @@ import SwiftUI
     public private(set) var lastStatusSummary = "Ready"
 
     public var commandJourneyEnabled = false
+    @ObservationIgnored public private(set) lazy var voiceSession = DirectiveVoiceSession(engine: self)
     /// Time between guided actions so the user can follow changes in the host app.
     /// Explicit fast commands skip this delay.
     public var guidedCommandStepDelay: Duration = .milliseconds(350)
+    public var useEffectAwareCommandPacing = false
     public private(set) var commandPanelCloseCount = 0
 
     /// Lets a host expose a modal or external destination after the command panel closes.
     public func closeCommandPanel() {
         commandPanelCloseCount += 1
+        voiceSession.closeComposer()
     }
     public var commandContext: (@MainActor () -> String)?
     public var onCommandBlocked: (@MainActor (DirectiveExecutionResult) -> Void)?
@@ -133,7 +136,8 @@ import SwiftUI
         id: String, title: String, synonyms: [String] = [],
         perform: @escaping @MainActor () -> DirectiveActionOutcome
     ) -> UUID {
-        registry.register(DirectiveActionDescriptor(id: id, title: title, synonyms: synonyms, execution: .exclusive)) { _ in
+        registry.register(DirectiveActionDescriptor(id: id, title: title, synonyms: synonyms, execution: .exclusive,
+                                                      presentation: .display)) { _ in
             perform()
         }
     }
@@ -164,7 +168,7 @@ import SwiftUI
     public func confirmCommandStep() async {
         guard !commandBusy, let confirmation = commandConfirmation else { return }
         commandBusy = true
-        defer { commandBusy = false }
+        defer { commandBusy = false; voiceSession.commandDidFinish() }
         let id = confirmation.command.id
         let expected = confirmationContext
         commandConfirmation = nil
@@ -182,7 +186,8 @@ import SwiftUI
         guard !commandBusy, !Task.isCancelled else { return [] }
         dismissCommandConfirmation()
         commandBusy = true
-        defer { commandBusy = false }
+        voiceSession.commandWillRun()
+        defer { commandBusy = false; voiceSession.commandDidFinish() }
         commandProgress = nil
         lastUtterance = utterance
         let startClock = ContinuousClock.now
@@ -194,7 +199,8 @@ import SwiftUI
         DirectiveTelemetry.shared.emit(.interpreted(intentCategory: DirectiveIntentCategory.classify(commands: plan.commands),
                                                      brainKind: plan.brainSource, latencyMs: latencyMs))
         lastStatusSummary = "Running"
-        let results = await pipeline.executeJourney(plan, pace: request.pace, guidedStepDelay: guidedCommandStepDelay, isContextCurrent: {
+        let results = await pipeline.executeJourney(plan, pace: request.pace, guidedStepDelay: guidedCommandStepDelay,
+                                                    effectAwarePacing: useEffectAwareCommandPacing, isContextCurrent: {
             self.commandContext?() == context
         }) { progress in
             self.commandProgress = progress

@@ -20,6 +20,10 @@ public enum DirectiveDiagnosticReason: String, Codable, Sendable, CaseIterable {
     case transcriptionFailed = "transcription_failed"
     case transcriptionFinalizeTimedOut = "transcription_finalize_timed_out"
     case noSpeechHeard = "no_speech_heard"
+    case listeningStarted = "listening_started"
+    case finalizationRequested = "finalization_requested"
+    case transcriptionCompleted = "transcription_completed"
+    case transcriptionNeedsReview = "transcription_needs_review"
     case appSettingsOpenFailed = "app_settings_open_failed"
 }
 
@@ -32,5 +36,9 @@ public enum DirectiveDiagnostics {
     public static func record(_ reason: DirectiveDiagnosticReason) {
         logger.warning("reason=\(reason.rawValue, privacy: .public)")
         DirectiveTelemetry.shared.emit(.diagnosticReason(reason))
+    }
+
+    static func checkpoint(_ reason: DirectiveDiagnosticReason) {
+        logger.notice("reason=\(reason.rawValue, privacy: .public)")
     }
 }

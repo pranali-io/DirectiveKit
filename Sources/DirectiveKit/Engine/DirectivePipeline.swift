@@ -200,6 +200,7 @@ import Observation
         _ plan: DirectivePlan,
         pace: DirectiveJourneyPace = .guided,
         guidedStepDelay: Duration = .milliseconds(350),
+        effectAwarePacing: Bool = false,
         isContextCurrent: @MainActor () -> Bool = { true },
         onProgress: @MainActor (DirectiveJourneyProgress) -> Void = { _ in }
     ) async -> [DirectiveExecutionResult] {
@@ -224,7 +225,8 @@ import Observation
 
         for (index, command) in commands.enumerated() {
             guard !Task.isCancelled else { break }
-            if index > 0 && pace == .guided {
+            if index > 0 && pace == .guided &&
+                (!effectAwarePacing || entries[index - 1]?.descriptor.presentation == .display) {
                 do { try await Task.sleep(for: guidedStepDelay) } catch { break }
             }
             guard !Task.isCancelled else { break }
