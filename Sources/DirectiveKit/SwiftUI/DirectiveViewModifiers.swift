@@ -166,13 +166,31 @@ import SwiftUI
     }
 
     public func confirmCommandStep() async {
-        guard !commandBusy, let confirmation = commandConfirmation else { return }
+        guard !commandBusy, commandTask == nil, !Task.isCancelled,
+              let confirmation = commandConfirmation else { return }
         commandBusy = true
-        defer { commandBusy = false; voiceSession.commandDidFinish() }
         let id = confirmation.command.id
         let expected = confirmationContext
         commandConfirmation = nil
         confirmationContext = nil
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.commandTask = nil
+                self.commandBusy = false
+                self.voiceSession.commandDidFinish()
+            }
+            await self.runConfirmedCommandStep(id, context: expected)
+        }
+        commandTask = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func runConfirmedCommandStep(_ id: UUID, context expected: String?) async {
         let result = await pipeline.confirmPending(id, isContextCurrent: { self.commandContext?() == expected })
         if let result {
             let previous = commandProgress?.results.dropLast() ?? []

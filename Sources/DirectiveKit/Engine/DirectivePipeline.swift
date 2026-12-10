@@ -283,7 +283,7 @@ import Observation
 
         guard telemetry.isInteractionSharingEnabled() else { return }
         let executedCount = reached.filter { [.executed, .clamped].contains($0.status) }.count
-        let blockedCount = reached.filter { [.blockedBySafety, .confirmationRequired, .clamped].contains($0.status) }.count
+        let blockedCount = reached.filter { [.blockedBySafety, .confirmationRequired].contains($0.status) }.count
         let failedCount = reached.filter { [.failed, .notFound].contains($0.status) }.count
         let outcome: String
         if plan.commands.isEmpty { outcome = "no_match" }

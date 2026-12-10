@@ -47,6 +47,52 @@ import Testing
 }
 
 @MainActor
+@Test func numericCorrectionPreservesAnExplicitSequenceBoundary() async {
+    let engine = DirectiveEngine(aliasPersistenceKey: nil)
+    engine.commandJourneyEnabled = true
+    var values: [DirectiveValue] = []
+    engine.registry.register(.init(id: "app.iso", title: "ISO", parameter: .numeric(range: 100...6400))) { command in
+        values.append(command.value)
+        return .init(spokenSummary: "ISO updated")
+    }
+
+    let sequenced = await engine.process(utterance: "Fast, ISO 800, then actually 1600")
+    #expect(sequenced.map(\.status) == [.executed, .notFound])
+    #expect(values == [.number(800)])
+
+    values = []
+    let corrected = await engine.process(utterance: "Fast, ISO 800, actually 1600")
+    #expect(corrected.map(\.status) == [.executed])
+    #expect(values == [.number(1600)])
+}
+
+@MainActor
+@Test func stopCommandCancelsAnInFlightConfirmation() async {
+    let engine = DirectiveEngine(aliasPersistenceKey: nil)
+    engine.commandJourneyEnabled = true
+    var started = false
+    var cancelled = false
+    engine.registry.register(.init(id: "app.publish", title: "Publish report", safety: .confirm)) { _ in
+        started = true
+        do { try await Task.sleep(for: .seconds(1)) }
+        catch { cancelled = true }
+        return .init(succeeded: !cancelled, spokenSummary: cancelled ? "Stopped" : "Published")
+    }
+
+    let planned = await engine.process(utterance: "Publish report")
+    #expect(planned.map(\.status) == [.confirmationRequired])
+    let confirmation = Task { await engine.confirmCommandStep() }
+    let deadline = ContinuousClock.now + .seconds(1)
+    while !started && .now < deadline { await Task.yield() }
+    engine.cancelCommand()
+    await confirmation.value
+
+    #expect(started)
+    #expect(cancelled)
+    #expect(!engine.commandBusy)
+}
+
+@MainActor
 @Test func journeyUsesIndividualClausesAndDoesNotSkipNegativeOrFailedSteps() async {
     let engine = DirectiveEngine(aliasPersistenceKey: nil)
     engine.commandJourneyEnabled = true

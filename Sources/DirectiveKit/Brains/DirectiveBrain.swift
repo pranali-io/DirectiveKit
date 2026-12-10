@@ -63,7 +63,7 @@ import Foundation
 
             if isCorrection && !parsed.isEmpty {
                 // Mid-sentence override: supersede only within the current sequential segment (never across an explicit "then").
-                let segmentStart = commands.lastIndex(where: \.waitForPrevious) ?? 0
+                let segmentStart = segment.waitForPrevious ? commands.endIndex : (commands.lastIndex(where: \.waitForPrevious) ?? 0)
                 for cmd in parsed {
                     if let idx = commands[segmentStart...].lastIndex(where: { $0.targetKey == cmd.targetKey }) {
                         if preservingGaps {
@@ -77,7 +77,9 @@ import Foundation
                     }
                     commands.append(cmd)
                 }
-            } else if isCorrection, !negated, let bareNum = extractNumber(from: remainder.isEmpty ? cleaned : remainder), let prev = commands.last, prev.actionID != DirectiveJourney.unresolvedAction {
+            } else if isCorrection, !negated, !segment.waitForPrevious,
+                      let bareNum = extractNumber(from: remainder.isEmpty ? cleaned : remainder),
+                      let prev = commands.last, case .number = prev.value {
                 // Bare numeric correction like "ISO 1600, actually 2000"
                 let replacement = DirectiveCommand(
                     actionID: prev.actionID,

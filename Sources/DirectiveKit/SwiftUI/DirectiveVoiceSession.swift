@@ -109,7 +109,7 @@ import Observation
             return
         }
         if phase == .listening {
-            stopCapture()
+            engine.speech.finishActiveCommandCapture()
             return
         }
         guard engine.commandConfirmation == nil else { return }

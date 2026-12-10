@@ -68,6 +68,7 @@ enum DirectiveCaptureFailure: Sendable {
     public var listeningMode: DirectiveListeningMode = .pushToTalk
     public var wakeWords: [String] = ["commander", "camera", "deck"]
     public var preferOnDevice = true
+    public var requireOnDevice = false
 
     public var onFinalUtterance: (@MainActor (String) -> Void)?
     public var onPartialUtterance: (@MainActor (String) -> Void)?
@@ -134,8 +135,17 @@ enum DirectiveCaptureFailure: Sendable {
         return await start(requireOnDevice: true, onEvent: onEvent)
     }
 
-    public func start(requireOnDevice: Bool = false) async -> Bool {
+    public func start() async -> Bool {
+        await start(requireOnDevice: requireOnDevice)
+    }
+
+    public func start(requireOnDevice: Bool) async -> Bool {
         await start(requireOnDevice: requireOnDevice, onEvent: nil)
+    }
+
+    func finishActiveCommandCapture() {
+        guard let sessionID = activeSessionID, commandEvent != nil, !commandFinalizing else { return }
+        requestCommandFinalization(sessionID: sessionID)
     }
 
     private func start(
@@ -505,7 +515,7 @@ enum DirectiveCaptureFailure: Sendable {
         return false
     }
 
-    private static var canCaptureAudio: Bool {
+    public static var canCaptureAudio: Bool {
         #if targetEnvironment(simulator)
         false
         #else
