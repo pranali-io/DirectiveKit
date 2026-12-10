@@ -14,7 +14,7 @@ public enum DirectiveIntentCategory: String, Codable, Sendable, CaseIterable {
     case lowConfidence = "low_confidence"
 
     public static func classify(commands: [DirectiveCommand]) -> DirectiveIntentCategory {
-        guard let first = commands.first else { return .unmatched }
+        guard let first = commands.first, first.actionID != DirectiveJourney.unresolvedAction else { return .unmatched }
         if first.isUndo || first.checkpointName != nil { return .undo }
         let id = first.actionID.lowercased()
         if id.contains("iso") || id.contains("shutter") || id.contains("iris") || id.contains("aperture")
@@ -102,6 +102,7 @@ public final class DirectiveTelemetry: @unchecked Sendable {
     private let lock = NSLock()
     private let opsLogger = Logger(subsystem: "dev.directivekit", category: "telemetry.ops")
     private let analyticsLogger = Logger(subsystem: "dev.directivekit", category: "telemetry.analytics")
+    private var interactionSharingPredicate: @Sendable () -> Bool = { false }
     private var observerClosure: (@Sendable (DirectiveTelemetryRecord) -> Void)?
 
     public init() {}
@@ -112,7 +113,21 @@ public final class DirectiveTelemetry: @unchecked Sendable {
         lock.unlock()
     }
 
+    public func setInteractionSharingPredicate(_ predicate: @escaping @Sendable () -> Bool) {
+        lock.lock()
+        interactionSharingPredicate = predicate
+        lock.unlock()
+    }
+
+    public func isInteractionSharingEnabled() -> Bool {
+        lock.lock()
+        let predicate = interactionSharingPredicate
+        lock.unlock()
+        return predicate()
+    }
+
     public func emit(_ record: DirectiveTelemetryRecord) {
+        if case .intentTrace = record, !isInteractionSharingEnabled() { return }
         lock.lock()
         let obs = observerClosure
         lock.unlock()

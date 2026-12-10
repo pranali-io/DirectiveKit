@@ -21,6 +21,12 @@ import Foundation
     }
 
     public func interpret(utterance: String, registry: DirectiveRegistry, memory: DirectiveMemory) async throws -> DirectivePlan {
+        plan(utterance: utterance, registry: registry, memory: memory, preservingGaps: false)
+    }
+
+    func plan(
+        utterance: String, registry: DirectiveRegistry, memory: DirectiveMemory, preservingGaps: Bool
+    ) -> DirectivePlan {
         let expanded = heuristics.expandAliases(in: utterance)
         let clauses = splitClausesWithSequencing(expanded)
         var commands: [DirectiveCommand] = []
@@ -38,7 +44,10 @@ import Foundation
             let (scopeFound, remainder) = extractScope(from: cleaned, registry: registry)
             if let scopeFound { activeScope = scopeFound }
 
-            let parsed = parseSingleClause(
+            let negated = preservingGaps && cleaned.range(
+                of: #"(?i)\b(?:do not|don['’]?t|never)\b"#, options: .regularExpression
+            ) != nil
+            let resolved = negated ? [] : parseSingleClause(
                 remainder.isEmpty ? cleaned : remainder,
                 scope: scopeFound ?? activeScope,
                 waitForPrevious: segment.waitForPrevious,
@@ -46,25 +55,44 @@ import Foundation
                 memory: memory
             )
 
+            let parsed = preservingGaps ? resolved.map {
+                DirectiveCommand(actionID: $0.actionID, scope: $0.scope, value: $0.value,
+                                 waitForPrevious: $0.waitForPrevious, isUndo: $0.isUndo,
+                                 checkpointName: $0.checkpointName, sourceClause: cleaned)
+            } : resolved
+
             if isCorrection && !parsed.isEmpty {
                 // Mid-sentence override: supersede only within the current sequential segment (never across an explicit "then").
-                let segmentStart = commands.lastIndex(where: \.waitForPrevious) ?? 0
+                let segmentStart = segment.waitForPrevious ? commands.endIndex : (commands.lastIndex(where: \.waitForPrevious) ?? 0)
                 for cmd in parsed {
                     if let idx = commands[segmentStart...].lastIndex(where: { $0.targetKey == cmd.targetKey }) {
+                        if preservingGaps {
+                            let old = commands[idx]
+                            commands[idx] = DirectiveCommand(actionID: cmd.actionID, scope: cmd.scope,
+                                value: cmd.value, waitForPrevious: old.waitForPrevious,
+                                isUndo: cmd.isUndo, checkpointName: cmd.checkpointName, sourceClause: cmd.sourceClause)
+                            continue
+                        }
                         commands.remove(at: idx)
                     }
                     commands.append(cmd)
                 }
-            } else if isCorrection, let bareNum = extractNumber(from: remainder.isEmpty ? cleaned : remainder), let prev = commands.last {
+            } else if isCorrection, !negated, !segment.waitForPrevious,
+                      let bareNum = extractNumber(from: remainder.isEmpty ? cleaned : remainder),
+                      let prev = commands.last, case .number = prev.value {
                 // Bare numeric correction like "ISO 1600, actually 2000"
                 let replacement = DirectiveCommand(
                     actionID: prev.actionID,
                     scope: scopeFound ?? prev.scope,
                     value: .number(bareNum),
-                    waitForPrevious: prev.waitForPrevious
+                    waitForPrevious: prev.waitForPrevious,
+                    sourceClause: preservingGaps ? cleaned : nil
                 )
                 commands.removeLast()
                 commands.append(replacement)
+            } else if parsed.isEmpty && preservingGaps {
+                commands.append(DirectiveCommand(actionID: DirectiveJourney.unresolvedAction,
+                                                 value: .text(cleaned), waitForPrevious: true))
             } else {
                 commands.append(contentsOf: parsed)
             }
@@ -94,7 +122,8 @@ import Foundation
             text = replaceCaseInsensitive(text, target: m, with: " ||OVERRIDE|| ")
         }
         for m in sequenceMarkers {
-            text = replaceCaseInsensitive(text, target: m, with: " ||SEQ|| ")
+            let marker = NSRegularExpression.escapedPattern(for: m)
+            text = text.replacingOccurrences(of: "(?i)\\b" + marker + "\\b", with: " ||SEQ|| ", options: .regularExpression)
         }
         for m in parallelMarkers {
             text = replaceCaseInsensitive(text, target: m, with: " ||PAR|| ")

@@ -97,6 +97,12 @@ public enum DirectiveExecutionPolicy: Hashable, Sendable {
     case exclusive
 }
 
+/// Whether a successful action reveals a result the user needs time to see.
+public enum DirectiveActionPresentation: Sendable, Equatable {
+    case display
+    case change
+}
+
 /// Context passed into an action handler when executed by DirectivePipeline.
 public struct DirectiveInvocation: Sendable {
     public let actionID: String
@@ -148,6 +154,7 @@ public struct DirectiveActionDescriptor: Identifiable, Sendable {
     public let execution: DirectiveExecutionPolicy
     public let isReadOnlyCheck: Bool
     public let guardKey: String?
+    public let presentation: DirectiveActionPresentation
 
     public var qualifiedKey: String {
         if let scope, !scope.isEmpty { return "\(scope)::\(id)" }
@@ -164,7 +171,8 @@ public struct DirectiveActionDescriptor: Identifiable, Sendable {
         safety: DirectiveSafetyTier = .immediate,
         execution: DirectiveExecutionPolicy = .parallel,
         isReadOnlyCheck: Bool = false,
-        guardKey: String? = nil
+        guardKey: String? = nil,
+        presentation: DirectiveActionPresentation = .change
     ) {
         self.id = id
         self.scope = scope
@@ -176,6 +184,7 @@ public struct DirectiveActionDescriptor: Identifiable, Sendable {
         self.execution = execution
         self.isReadOnlyCheck = isReadOnlyCheck
         self.guardKey = guardKey
+        self.presentation = presentation
     }
 
     private static func inferredTitle(from id: String) -> String {
@@ -195,6 +204,7 @@ public struct DirectiveCommand: Identifiable, Equatable, Sendable {
     public let actionID: String
     public let scope: String?
     public let value: DirectiveValue
+    public let sourceClause: String?
     /// If true, forces a wave barrier before this command runs ("... then check battery").
     public let waitForPrevious: Bool
     /// If true, reverts the previous value recorded in DirectiveMemory for (actionID, scope).
@@ -214,12 +224,14 @@ public struct DirectiveCommand: Identifiable, Equatable, Sendable {
         value: DirectiveValue = .none,
         waitForPrevious: Bool = false,
         isUndo: Bool = false,
-        checkpointName: String? = nil
+        checkpointName: String? = nil,
+        sourceClause: String? = nil
     ) {
         self.id = id
         self.actionID = actionID
         self.scope = scope
         self.value = value
+        self.sourceClause = sourceClause
         self.waitForPrevious = waitForPrevious
         self.isUndo = isUndo
         self.checkpointName = checkpointName

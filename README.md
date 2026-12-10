@@ -98,6 +98,14 @@ Press **Speak** and say “West, week 37… no wait, 38.” The picker and the s
 - The modifiers are SwiftUI. `DirectiveRegistry` and `DirectivePipeline` underneath are plain `@MainActor` classes you can call from UIKit or AppKit.
 - A view registers its controls when it appears and removes them when it goes. To let a sentence reach a screen that is not open, register the action where it outlives that screen: on a view that stays mounted, or from your own store with `engine.registry.register`. Its handler changes your state; your navigation follows.
 
+## Ordered voice commands
+
+Use `DirectiveCommandButton(engine:suggestion:showSuggestionInToolbar:)` in a SwiftUI toolbar to offer an editable example, typed input, and tap-to-speak with an explicit finish. The toolbar requires on-device speech and keeps typed input available. Register actions and navigation against the scene's existing state. Use a different engine for each independently controlled scene. `commandContext` can identify the active document or device so a run and its pending confirmation will stop if that target changes.
+
+The command button uses the deterministic ordered journey. A supported prefix can complete. An unknown clause, failed or clamped action, or required confirmation stops subsequent work and leaves a report. Confirm applies only to that step. A new request can pick up the remaining work. In ordinary mode a short pause separates steps. “ASAP” or “right now” skips the pause and retains the same checks. Set `engine.commandJourneyEnabled = true` if existing callers of `process(utterance:)` should also use the ordered journey. The wave pipeline remains available through `DirectivePipeline.execute(_:)`.
+
+For navigation, register stable routes with `engine.registerNavigation`. For a native file picker or other interactive system handoff, let the app own presentation and stop if it needs user input. Use the same authorized service handlers if the app exposes an App Intent or Shortcuts action. macOS sandboxed apps need the audio input entitlement. Apps that manage a shared iOS audio session can set `engine.speech.managesAudioSession = false` and provide the active input route themselves.
+
 ## Waves and lanes
 
 <p align="center">

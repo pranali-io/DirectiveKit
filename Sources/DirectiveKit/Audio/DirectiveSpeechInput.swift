@@ -37,6 +37,21 @@ import Speech
     }
 }
 
+public enum DirectiveSpeechPermission: Sendable, Equatable {
+    case authorized, needsConsent, denied, restricted, unavailable
+}
+
+enum DirectiveCaptureEvent {
+    case finalizing
+    case finished(text: String, mayExecute: Bool)
+    case interrupted
+    case failed(DirectiveCaptureFailure)
+}
+
+enum DirectiveCaptureFailure: Sendable {
+    case dictationDisabled, noSpeech, unavailable
+}
+
 /// Live microphone / AirPods speech recognizer supporting Push-to-Talk, Wake-Word Armed,
 /// and Open Brief Dictation modes with on-device recognition preferred when offline.
 /// Uses nonisolated callback helpers so real-time audio taps and Speech authorization
@@ -44,6 +59,11 @@ import Speech
 @MainActor @Observable public final class DirectiveSpeechInput {
     public private(set) var isListening = false
     public private(set) var liveTranscript = ""
+    public private(set) var finalTranscript = ""
+    public private(set) var inputLevel: Double = 0
+    public var automaticallyFinishesOnSilence = true
+    /// Disable when a host owns the shared AVAudioSession, such as a timecode generator.
+    public var managesAudioSession = true
     public private(set) var authorizationSummary = "Not requested"
     public var listeningMode: DirectiveListeningMode = .pushToTalk
     public var wakeWords: [String] = ["commander", "camera", "deck"]
@@ -58,30 +78,92 @@ import Speech
     private var audioEngine = AVAudioEngine()
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
-    #if os(iOS)
-    private var activatedAudioSession = false
-    #endif
     #endif
     private var activeSessionID: UUID?
+    private var hasAudioTap = false
+    private var activatedAudioSession = false
     private var silenceTimer: Task<Void, Never>?
-
-    public static var canCaptureAudio: Bool {
-        #if targetEnvironment(simulator)
-        return false
-        #else
-        return true
-        #endif
-    }
+    private var finishContinuation: CheckedContinuation<String, Never>?
+    private var commandEvent: (@MainActor (DirectiveCaptureEvent) -> Void)?
+    private var commandFinalizing = false
+    private var commandTranscript = ""
+    private var commandEndpoint = DirectiveSpeechEndpoint()
+    private var commandStarted = ContinuousClock.now
+    private var lastMeterUpdate = ContinuousClock.now
+    #if os(iOS)
+    private var priorAudioCategory: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
+    #endif
+    #if canImport(AVFoundation)
+    private var configurationObserver: (any NSObjectProtocol)?
+    #endif
 
     public init() {}
 
+    public var commandPermission: DirectiveSpeechPermission {
+        #if canImport(Speech) && canImport(AVFoundation)
+        guard Self.canCaptureAudio,
+              Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil,
+              Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") != nil else {
+            return .unavailable
+        }
+        let speech = SFSpeechRecognizer.authorizationStatus()
+        let microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+        if speech == .restricted || microphone == .restricted { return .restricted }
+        if speech == .denied || microphone == .denied { return .denied }
+        if speech == .notDetermined || microphone == .notDetermined { return .needsConsent }
+        return speech == .authorized && microphone == .authorized ? .authorized : .unavailable
+        #else
+        return .unavailable
+        #endif
+    }
+
+    func requestCommandPermissions() async -> DirectiveSpeechPermission {
+        #if canImport(Speech) && canImport(AVFoundation)
+        guard commandPermission == .needsConsent else { return commandPermission }
+        if await Self.requestSpeechAuthorizationNonisolated() == .authorized, !Task.isCancelled,
+           AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            _ = await Self.requestMicrophoneAuthorization()
+        }
+        #endif
+        return commandPermission
+    }
+
+    func startCommandCapture(
+        onEvent: @escaping @MainActor (DirectiveCaptureEvent) -> Void
+    ) async -> Bool {
+        guard commandPermission == .authorized else { return false }
+        return await start(requireOnDevice: true, onEvent: onEvent)
+    }
+
     public func start() async -> Bool {
+        await start(requireOnDevice: requireOnDevice)
+    }
+
+    public func start(requireOnDevice: Bool) async -> Bool {
+        await start(requireOnDevice: requireOnDevice, onEvent: nil)
+    }
+
+    func finishActiveCommandCapture() {
+        guard let sessionID = activeSessionID, commandEvent != nil, !commandFinalizing else { return }
+        requestCommandFinalization(sessionID: sessionID)
+    }
+
+    private func start(
+        requireOnDevice: Bool, onEvent: (@MainActor (DirectiveCaptureEvent) -> Void)?
+    ) async -> Bool {
         if isListening || activeSessionID != nil {
             stop(commit: false)
         }
         #if canImport(Speech) && canImport(AVFoundation)
         let sessionID = UUID()
         activeSessionID = sessionID
+        commandEvent = onEvent
+        commandFinalizing = false
+        commandTranscript = ""
+        commandEndpoint = DirectiveSpeechEndpoint()
+        liveTranscript = ""
+        finalTranscript = ""
+        inputLevel = 0
 
         guard Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil else {
             return reject(.microphonePurposeMissing, "Microphone access is unavailable in this build", sessionID: sessionID)
@@ -93,11 +175,12 @@ import Speech
             return reject(.captureUnsupportedOnSimulator, "This simulator uses typed commands", sessionID: sessionID)
         }
 
-        let speechStatus = await Self.requestSpeechAuthorizationNonisolated()
+        let speechStatus = onEvent == nil ? await Self.requestSpeechAuthorizationNonisolated() : SFSpeechRecognizer.authorizationStatus()
         guard activeSessionID == sessionID else { return false }
         switch speechStatus {
         case .authorized:
             DirectiveTelemetry.shared.emit(.permissionObserved(kind: "speech", status: "authorized"))
+            break
         case .denied:
             DirectiveTelemetry.shared.emit(.permissionObserved(kind: "speech", status: "denied"))
             return reject(.speechPermissionDenied, "Allow microphone and speech recognition in Settings", sessionID: sessionID)
@@ -109,7 +192,8 @@ import Speech
             return reject(.speechPermissionUnavailable, "Speech permission is unavailable", sessionID: sessionID)
         }
 
-        let microphoneAllowed = await Self.requestMicrophoneAuthorization()
+        let microphoneAllowed = onEvent == nil ? await Self.requestMicrophoneAuthorization() :
+            AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         guard activeSessionID == sessionID else { return false }
         DirectiveTelemetry.shared.emit(.permissionObserved(kind: "microphone", status: microphoneAllowed ? "authorized" : "denied"))
         guard microphoneAllowed else {
@@ -119,12 +203,13 @@ import Speech
 
         #if os(iOS)
         do {
-            let session = AVAudioSession.sharedInstance()
-            if session.category != .playAndRecord {
+            if managesAudioSession {
+                let session = AVAudioSession.sharedInstance()
+                priorAudioCategory = (session.category, session.mode, session.categoryOptions)
                 try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers])
+                try session.setActive(true)
+                activatedAudioSession = true
             }
-            try session.setActive(true)
-            activatedAudioSession = true
         } catch {
             DirectiveTelemetry.shared.emit(.fault(stage: "audio_session_activate", errorCode: "audio_engine_failed", brainKind: nil))
             return reject(.audioSessionActivationFailed, "Audio session unavailable", sessionID: sessionID)
@@ -143,7 +228,7 @@ import Speech
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        if (preferOnDevice || requireOnDevice) && rec.supportsOnDeviceRecognition {
+        if requireOnDevice || (preferOnDevice && rec.supportsOnDeviceRecognition) {
             request.requiresOnDeviceRecognition = true
         }
         recognitionRequest = request
@@ -154,8 +239,23 @@ import Speech
         guard format.sampleRate > 0, format.channelCount > 0 else {
             return reject(.microphoneInputUnavailable, "No microphone input", sessionID: sessionID)
         }
-        inputNode.removeTap(onBus: 0)
-        Self.installAudioTapNonisolated(on: inputNode, format: format, request: request)
+        Self.installAudioTapNonisolated(on: inputNode, format: format, request: request) { [weak self] level in
+            Task { @MainActor [weak self] in
+                guard let self, self.activeSessionID == sessionID else { return }
+                if self.commandEvent != nil {
+                    guard !self.commandFinalizing else { return }
+                    let now = ContinuousClock.now
+                    self.commandEndpoint.heardAudio(level: level, at: self.commandStarted.duration(to: now))
+                    if self.lastMeterUpdate.duration(to: now) >= .milliseconds(60) {
+                        self.inputLevel += (level - self.inputLevel) * (level > self.inputLevel ? 0.7 : 0.4)
+                        self.lastMeterUpdate = now
+                    }
+                } else {
+                    self.inputLevel = level
+                }
+            }
+        }
+        hasAudioTap = true
         audioEngine.prepare()
         do {
             try audioEngine.start()
@@ -165,27 +265,49 @@ import Speech
         }
 
         isListening = true
-        DirectiveTelemetry.shared.emit(.captureStarted(inputMode: String(describing: listeningMode)))
+        DirectiveTelemetry.shared.emit(.captureStarted(inputMode: onEvent == nil && listeningMode == .briefDictation ? "brief_dictation" : "voice"))
+        commandStarted = .now
+        lastMeterUpdate = commandStarted
         recognitionTask = rec.recognitionTask(with: request) { [weak self] result, error in
             let text = result?.bestTranscription.formattedString
             let isFinal = result?.isFinal == true
-            let errCode: Int? = (error as NSError?)?.code
+            let failure = error.map(Self.classifyCommandFailure)
             Task { @MainActor [weak self] in
                 guard let self, self.activeSessionID == sessionID else { return }
+                if self.commandEvent != nil {
+                    self.receiveCommandResult(text, isFinal: isFinal, failure: failure, sessionID: sessionID)
+                    return
+                }
                 if let text {
                     self.liveTranscript = text
                     self.onPartialUtterance?(text)
-                    self.armSilenceFinalize(sessionID: sessionID)
+                    if self.automaticallyFinishesOnSilence {
+                        self.armSilenceFinalize(sessionID: sessionID)
+                    }
                 }
-                if let errCode, !isFinal {
-                    DirectiveDiagnostics.record(.transcriptionFailed)
-                    DirectiveTelemetry.shared.emit(.fault(stage: "speech_recognition_task_\(errCode)", errorCode: "directive_speech_failed", brainKind: nil))
-                    if text == nil { self.authorizationSummary = "Speech recognition ended" }
-                }
-                if isFinal || errCode != nil {
-                    self.teardown(sessionID: sessionID, dispatch: isFinal)
+                if isFinal || failure != nil {
+                    if failure != nil {
+                        DirectiveTelemetry.shared.emit(.fault(stage: "speech_recognition_task", errorCode: "directive_speech_failed", brainKind: nil))
+                        DirectiveDiagnostics.record(.transcriptionFailed)
+                        if text == nil { self.authorizationSummary = "Speech recognition ended" }
+                    }
+                    self.teardown(sessionID: sessionID, dispatch: isFinal || self.finishContinuation != nil)
                 }
             }
+        }
+        if onEvent != nil {
+            DirectiveDiagnostics.checkpoint(.listeningStarted)
+            configurationObserver = NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: nil
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.activeSessionID == sessionID, !self.commandFinalizing else { return }
+                    let event = self.commandEvent
+                    self.teardown(sessionID: sessionID, dispatch: false)
+                    event?(.interrupted)
+                }
+            }
+            watchCommandEndpoint(sessionID: sessionID)
         }
         return true
         #else
@@ -196,6 +318,119 @@ import Speech
     public func stop(commit: Bool = true) {
         guard let sessionID = activeSessionID else { return }
         teardown(sessionID: sessionID, dispatch: commit)
+    }
+
+    /// Asks the recognizer to finish buffering before using its final transcript.
+    public func finish() async -> String {
+        guard let sessionID = activeSessionID, isListening, finishContinuation == nil else { return finalTranscript }
+        #if canImport(Speech) && canImport(AVFoundation)
+        guard let request = recognitionRequest else { return "" }
+        return await withCheckedContinuation { continuation in
+            finishContinuation = continuation
+            stopAudioInput()
+            request.endAudio()
+            recognitionTask?.finish()
+            silenceTimer?.cancel()
+            silenceTimer = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+                guard let self, self.activeSessionID == sessionID else { return }
+                DirectiveDiagnostics.record(.transcriptionFinalizeTimedOut)
+                self.teardown(sessionID: sessionID, dispatch: true)
+            }
+        }
+        #else
+        return ""
+        #endif
+    }
+
+    private func receiveCommandResult(_ text: String?, isFinal: Bool, failure: DirectiveCaptureFailure?, sessionID: UUID) {
+        if let text {
+            commandTranscript = text
+            if !commandFinalizing {
+                commandEndpoint.heardTranscript(text, at: commandStarted.duration(to: .now))
+            }
+        }
+        guard isFinal || failure != nil else { return }
+        if let failure, !isFinal, failure != .noSpeech {
+            DirectiveDiagnostics.record(.transcriptionFailed)
+            if !textForCommand.isEmpty {
+                finishCommandCapture(sessionID: sessionID, mayExecute: false)
+            } else {
+                completeCommandCapture(sessionID: sessionID, event: .failed(failure))
+            }
+            return
+        }
+        finishCommandCapture(sessionID: sessionID, mayExecute: isFinal && failure == nil && commandFinalizing)
+    }
+
+    private nonisolated static func classifyCommandFailure(_ error: any Error) -> DirectiveCaptureFailure {
+        let error = error as NSError
+        return switch (error.domain, error.code) {
+        case ("kLSRErrorDomain", 201): .dictationDisabled
+        case ("kAFAssistantErrorDomain", 1110): .noSpeech
+        default: .unavailable
+        }
+    }
+
+    private var textForCommand: String {
+        commandTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func watchCommandEndpoint(sessionID: UUID) {
+        silenceTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                guard let self, self.activeSessionID == sessionID else { return }
+                let elapsed = self.commandStarted.duration(to: .now)
+                switch self.commandEndpoint.decision(at: elapsed) {
+                case .wait:
+                    continue
+                case .finalize:
+                    self.requestCommandFinalization(sessionID: sessionID)
+                case .review:
+                    self.finishCommandCapture(sessionID: sessionID, mayExecute: false)
+                }
+                return
+            }
+        }
+    }
+
+    private func requestCommandFinalization(sessionID: UUID) {
+        #if canImport(Speech) && canImport(AVFoundation)
+        guard !commandFinalizing else { return }
+        silenceTimer?.cancel()
+        commandFinalizing = true
+        DirectiveDiagnostics.checkpoint(.finalizationRequested)
+        commandEvent?(.finalizing)
+        stopAudioInput()
+        recognitionRequest?.endAudio()
+        recognitionTask?.finish()
+        silenceTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard let self, self.activeSessionID == sessionID else { return }
+            DirectiveDiagnostics.record(.transcriptionFinalizeTimedOut)
+            self.finishCommandCapture(sessionID: sessionID, mayExecute: false)
+        }
+        #endif
+    }
+
+    private func finishCommandCapture(sessionID: UUID, mayExecute: Bool) {
+        let text = textForCommand
+        let final = mayExecute && !text.isEmpty && !DirectiveSpeechEndpoint.expectsContinuation(text)
+        if final {
+            DirectiveDiagnostics.checkpoint(.transcriptionCompleted)
+        } else if text.isEmpty {
+            DirectiveDiagnostics.record(.noSpeechHeard)
+        } else {
+            DirectiveDiagnostics.checkpoint(.transcriptionNeedsReview)
+        }
+        completeCommandCapture(sessionID: sessionID, event: .finished(text: text, mayExecute: final))
+    }
+
+    private func completeCommandCapture(sessionID: UUID, event: DirectiveCaptureEvent) {
+        let notify = commandEvent
+        teardown(sessionID: sessionID, dispatch: false)
+        notify?(event)
     }
 
     /// Strips configured wake words when in `.wakeWord` mode; returns nil if wake word was not spoken.
@@ -233,11 +468,14 @@ import Speech
         guard activeSessionID == sessionID else { return }
         activeSessionID = nil
         silenceTimer?.cancel(); silenceTimer = nil
+        commandEvent = nil
+        commandTranscript = ""
         #if canImport(Speech) && canImport(AVFoundation)
-        if audioEngine.isRunning {
-            audioEngine.stop()
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
+            self.configurationObserver = nil
         }
-        audioEngine.inputNode.removeTap(onBus: 0)
+        stopAudioInput()
         recognitionRequest?.endAudio()
         recognitionTask?.cancel()
         recognitionRequest = nil
@@ -251,16 +489,25 @@ import Speech
             }
             activatedAudioSession = false
         }
+        if let (category, mode, options) = priorAudioCategory {
+            try? AVAudioSession.sharedInstance().setCategory(category, mode: mode, options: options)
+            priorAudioCategory = nil
+        }
         #endif
         #endif
         let finalText = liveTranscript
         liveTranscript = ""
         isListening = false
+        inputLevel = 0
         if dispatch, let filtered = filterForListeningMode(finalText) {
-            onFinalUtterance?(filtered)
+            finalTranscript = filtered
+            if automaticallyFinishesOnSilence && finishContinuation == nil { onFinalUtterance?(filtered) }
         } else if dispatch && finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             DirectiveDiagnostics.record(.noSpeechHeard)
         }
+        let continuation = finishContinuation
+        finishContinuation = nil
+        continuation?.resume(returning: dispatch ? finalTranscript : "")
     }
 
     private func reject(_ reason: DirectiveDiagnosticReason, _ message: String, sessionID: UUID) -> Bool {
@@ -270,15 +517,46 @@ import Speech
         return false
     }
 
+    public static var canCaptureAudio: Bool {
+        #if targetEnvironment(simulator)
+        false
+        #else
+        true
+        #endif
+    }
+
     #if canImport(Speech) && canImport(AVFoundation)
+    private func stopAudioInput() {
+        if audioEngine.isRunning { audioEngine.stop() }
+        if hasAudioTap {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            hasAudioTap = false
+        }
+    }
+
     private nonisolated static func installAudioTapNonisolated(
         on inputNode: AVAudioInputNode,
         format: AVAudioFormat,
-        request: SFSpeechAudioBufferRecognitionRequest
+        request: SFSpeechAudioBufferRecognitionRequest, onLevel: @escaping @Sendable (Double) -> Void
     ) {
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak request] buffer, _ in
             request?.append(buffer)
+            guard let samples = buffer.floatChannelData?.pointee, buffer.frameLength > 0 else { return }
+            var power: Float = 0
+            for i in 0..<Int(buffer.frameLength) {
+                power += samples[i] * samples[i]
+            }
+            let rms = sqrt(power / Float(buffer.frameLength))
+            onLevel(min(1, Double(rms) * 8))
         }
+    }
+
+    private nonisolated static func requestMicrophoneAuthorization() async -> Bool {
+        #if os(iOS)
+        await AVAudioApplication.requestRecordPermission()
+        #else
+        await AVCaptureDevice.requestAccess(for: .audio)
+        #endif
     }
 
     private nonisolated static func requestSpeechAuthorizationNonisolated() async -> SFSpeechRecognizerAuthorizationStatus {
@@ -289,25 +567,6 @@ import Speech
                 cont.resume(returning: result)
             }
         }
-    }
-
-    private nonisolated static func requestMicrophoneAuthorization() async -> Bool {
-        #if os(iOS)
-        return await AVAudioApplication.requestRecordPermission()
-        #elseif os(macOS)
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized:
-            return true
-        case .notDetermined:
-            return await AVCaptureDevice.requestAccess(for: .audio)
-        case .denied, .restricted:
-            return false
-        @unknown default:
-            return false
-        }
-        #else
-        return true
-        #endif
     }
     #endif
 }

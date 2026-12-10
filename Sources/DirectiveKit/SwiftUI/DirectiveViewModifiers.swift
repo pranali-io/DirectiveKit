@@ -30,6 +30,27 @@ import SwiftUI
     public private(set) var lastUtterance = ""
     public private(set) var lastStatusSummary = "Ready"
 
+    public var commandJourneyEnabled = false
+    @ObservationIgnored public private(set) lazy var voiceSession = DirectiveVoiceSession(engine: self)
+    /// Time between guided actions so the user can follow changes in the host app.
+    /// Explicit fast commands skip this delay.
+    public var guidedCommandStepDelay: Duration = .milliseconds(350)
+    public var useEffectAwareCommandPacing = false
+    public private(set) var commandPanelCloseCount = 0
+
+    /// Lets a host expose a modal or external destination after the command panel closes.
+    public func closeCommandPanel() {
+        commandPanelCloseCount += 1
+        voiceSession.closeComposer()
+    }
+    public var commandContext: (@MainActor () -> String)?
+    public var onCommandBlocked: (@MainActor (DirectiveExecutionResult) -> Void)?
+    public private(set) var commandBusy = false
+    public private(set) var commandProgress: DirectiveJourneyProgress?
+    public private(set) var commandConfirmation: DirectiveExecutionResult?
+    private var commandTask: Task<Void, Never>?
+    private var confirmationContext: String?
+
     public init(
         lexicons: [DirectiveLexicon] = [.universal],
         aliasPersistenceKey: String? = "directivekit.userAliases.v1",
@@ -85,6 +106,9 @@ import SwiftUI
     /// Interprets and executes a live spoken or typed utterance immediately through the 3-layer pipeline.
     @discardableResult
     public func process(utterance: String) async -> [DirectiveExecutionResult] {
+        if commandJourneyEnabled {
+            return await runCommand(utterance, context: commandContext?())
+        }
         lastUtterance = utterance
         let startClock = ContinuousClock.now
         do {
@@ -103,6 +127,117 @@ import SwiftUI
             DirectiveTelemetry.shared.emit(.fault(stage: "interpret", errorCode: "directive_brain_failed", brainKind: brainPreference.rawValue))
             return []
         }
+    }
+
+    /// Registers a host-owned route. Use the same handler as the app’s navigation control.
+    /// An OS picker or settings link can also use this seam, with app-owned availability checks.
+    @discardableResult
+    public func registerNavigation(
+        id: String, title: String, synonyms: [String] = [],
+        perform: @escaping @MainActor () -> DirectiveActionOutcome
+    ) -> UUID {
+        registry.register(DirectiveActionDescriptor(id: id, title: title, synonyms: synonyms, execution: .exclusive,
+                                                      presentation: .display)) { _ in
+            perform()
+        }
+    }
+
+    public func submitCommand(_ utterance: String) {
+        guard !commandBusy, commandTask == nil,
+              !utterance.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let context = commandContext?()
+        commandTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.commandTask = nil }
+            _ = await self.runCommand(utterance, context: context)
+        }
+    }
+
+    public func cancelCommand() {
+        commandTask?.cancel()
+        dismissCommandConfirmation()
+    }
+
+    public func dismissCommandConfirmation() {
+        guard let confirmation = commandConfirmation else { return }
+        pipeline.dismissPendingConfirmation(confirmation.command.id)
+        commandConfirmation = nil
+        confirmationContext = nil
+    }
+
+    public func confirmCommandStep() async {
+        guard !commandBusy, commandTask == nil, !Task.isCancelled,
+              let confirmation = commandConfirmation else { return }
+        commandBusy = true
+        let id = confirmation.command.id
+        let expected = confirmationContext
+        commandConfirmation = nil
+        confirmationContext = nil
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.commandTask = nil
+                self.commandBusy = false
+                self.voiceSession.commandDidFinish()
+            }
+            await self.runConfirmedCommandStep(id, context: expected)
+        }
+        commandTask = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func runConfirmedCommandStep(_ id: UUID, context expected: String?) async {
+        let result = await pipeline.confirmPending(id, isContextCurrent: { self.commandContext?() == expected })
+        if let result {
+            let previous = commandProgress?.results.dropLast() ?? []
+            commandProgress = DirectiveJourneyProgress(totalSteps: commandProgress?.totalSteps ?? 1,
+                                                      activeStep: nil, results: Array(previous) + [result])
+            lastStatusSummary = result.spokenSummary
+        }
+    }
+
+    private func runCommand(_ utterance: String, context: String?) async -> [DirectiveExecutionResult] {
+        guard !commandBusy, !Task.isCancelled else { return [] }
+        dismissCommandConfirmation()
+        commandBusy = true
+        voiceSession.commandWillRun()
+        defer { commandBusy = false; voiceSession.commandDidFinish() }
+        commandProgress = nil
+        lastUtterance = utterance
+        let startClock = ContinuousClock.now
+        let request = DirectiveJourneyRequest(utterance)
+        let plan = hybridBrain.deterministic.plan(utterance: request.utterance, registry: registry,
+                                                   memory: memory, preservingGaps: true)
+        let elapsed = ContinuousClock.now - startClock
+        let latencyMs = Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
+        DirectiveTelemetry.shared.emit(.interpreted(intentCategory: DirectiveIntentCategory.classify(commands: plan.commands),
+                                                     brainKind: plan.brainSource, latencyMs: latencyMs))
+        lastStatusSummary = "Running"
+        let results = await pipeline.executeJourney(plan, pace: request.pace, guidedStepDelay: guidedCommandStepDelay,
+                                                    effectAwarePacing: useEffectAwareCommandPacing, isContextCurrent: {
+            self.commandContext?() == context
+        }) { progress in
+            self.commandProgress = progress
+        }
+        if Task.isCancelled {
+            lastStatusSummary = "Stopped"
+        } else if let last = results.last {
+            lastStatusSummary = last.spokenSummary
+            if last.status == .confirmationRequired {
+                commandConfirmation = last
+                confirmationContext = context
+            } else if commandContext?() == context,
+                      [.failed, .notFound, .blockedBySafety].contains(last.status) {
+                onCommandBlocked?(last)
+            }
+        } else {
+            lastStatusSummary = "No command heard"
+        }
+        return results
     }
 
     /// Parses a multi-sentence spoken brief into an inspectable checklist of checks and actions.
