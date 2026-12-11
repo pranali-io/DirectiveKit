@@ -132,7 +132,7 @@ public final class DirectiveTelemetry: @unchecked Sendable {
         let obs = observerClosure
         lock.unlock()
 
-        let debugEcho = ProcessInfo.processInfo.environment["PRANALI_TELEMETRY_DEBUG"] == "1"
+        let debugEcho = DirectiveDebugEnvironment.telemetryEcho()
         switch record {
         case .captureStarted(let mode):
             analyticsLogger.info("directive_capture_started mode=\(mode, privacy: .public)")
