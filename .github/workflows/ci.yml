@@ -34,3 +34,5 @@ jobs:
           persist-credentials: false
       - name: Run Swift tests
         run: swift test
+      - name: Check the release build reads no debug environment variable
+        run: Scripts/check-release-environment.sh
