@@ -8,8 +8,8 @@ import XCTest
 /// the fast tripwire.
 ///
 /// One indirect route stays, by design: `UserDefaults.standard` merges launch arguments, and `DirectiveLexicon`
-/// reads a person's saved aliases through it. Someone who can pass that argument can already write the same
-/// default, so it grants nothing new. No other file may use `UserDefaults`.
+/// reads a person's saved aliases through it, so a launch argument can stand in for the saved aliases for that
+/// run. The rule here is about the process environment. No other file may use `UserDefaults`.
 final class ReleaseEnvironmentTests: XCTestCase {
     private static let helperPath = "DirectiveKit/Core/DirectiveDebugEnvironment.swift"
     private static let aliasStorePath = "DirectiveKit/Heuristics/DirectiveLexicon.swift"
@@ -44,9 +44,9 @@ final class ReleaseEnvironmentTests: XCTestCase {
             let relative = String(url.standardizedFileURL.path.dropFirst(root.count + 1))
             let text = try String(contentsOf: url, encoding: .utf8)
             scanned += 1
+            if relative != Self.aliasStorePath, Self.names(text, "UserDefaults") { offenders.append("\(relative): UserDefaults") }
             if relative == Self.helperPath { continue }
             for token in Self.forbidden where Self.names(text, token) { offenders.append("\(relative): \(token)") }
-            if relative != Self.aliasStorePath, Self.names(text, "UserDefaults") { offenders.append("\(relative): UserDefaults") }
         }
         XCTAssertEqual(failed, [], "could not read part of Sources")
         XCTAssertGreaterThan(scanned, 5, "Sources was not scanned")
@@ -75,6 +75,7 @@ final class ReleaseEnvironmentTests: XCTestCase {
 
     /// The debug branch is live: tests build for debug, where the switch turns the echo on and its absence or
     /// any other value leaves it off. A helper that always answered false would pass the two tests above.
+    /// The variable is process-wide for the length of this test; all it can do is echo telemetry to the console.
     func testTheSwitchWorksInADebugBuild() {
         let name = "PRANALI_TELEMETRY_DEBUG"
         let before = getenv(name).map { String(cString: $0) }
