@@ -5,14 +5,18 @@
 #
 # Every step that fails, fails the check. A scan counts as clean only when grep ran and matched nothing.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+script_dir=$(dirname "$0")
+cd "$script_dir/.."
 swift build -c release >/dev/null
+# Where this build put its products, wherever the build folder is set to be.
+bin=$(swift build -c release --show-bin-path)
+[ -d "$bin" ] || { echo "no release build folder at $bin" >&2; exit 1; }
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # The library's own objects only: one whole-module object, or the per-file objects of its build folder.
-find -L .build/release -type f \( -path '.build/release/DirectiveKit.o' -o -path '.build/release/DirectiveKit.build/*.o' \) -print0 > "$work/objects"
+find -L "$bin" -type f \( -path "$bin/DirectiveKit.o" -o -path "$bin/DirectiveKit.build/*.o" \) -print0 > "$work/objects"
 [ -s "$work/objects" ] || { echo "no release objects found for DirectiveKit" >&2; exit 1; }
 count=$(tr -cd '\0' < "$work/objects" | wc -c | tr -d ' ')
 
