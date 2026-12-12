@@ -1,3 +1,5 @@
+import Observation
+import os
 import Testing
 @testable import DirectiveKit
 
@@ -90,6 +92,101 @@ import Testing
     #expect(started)
     #expect(cancelled)
     #expect(!engine.commandBusy)
+}
+
+@MainActor
+@Test func submittedCommandIsInFlightBeforeItStartsRunning() async {
+    let engine = DirectiveEngine(aliasPersistenceKey: nil)
+    var effects: [String] = []
+    engine.registerNavigation(id: "app.summary", title: "Show summary") {
+        effects.append("summary")
+        return DirectiveActionOutcome(spokenSummary: "Showing summary")
+    }
+
+    engine.submitCommand("Show summary")
+    #expect(engine.commandInFlight)
+    #expect(!engine.commandBusy)
+
+    await waitUntilIdle(engine)
+    #expect(effects == ["summary"])
+    #expect(!engine.commandInFlight)
+    #expect(!engine.commandBusy)
+}
+
+@MainActor
+@Test func cancelledCommandIsNoLongerInFlight() async {
+    let engine = DirectiveEngine(aliasPersistenceKey: nil)
+    var started = false
+    var cancelled = false
+    engine.registerNavigation(id: "app.summary", title: "Show summary") {
+        DirectiveActionOutcome(spokenSummary: "Showing summary")
+    }
+    engine.registry.register(.init(id: "app.export", title: "Export report")) { _ in
+        started = true
+        do { try await Task.sleep(for: .seconds(1)) }
+        catch { cancelled = true }
+        return .init(succeeded: !cancelled, spokenSummary: cancelled ? "Stopped" : "Exported")
+    }
+
+    engine.submitCommand("Show summary")
+    engine.cancelCommand()
+    #expect(engine.commandInFlight)
+    await waitUntilIdle(engine)
+    #expect(!engine.commandInFlight)
+
+    engine.submitCommand("Export report")
+    let deadline = ContinuousClock.now + .seconds(1)
+    while !started && .now < deadline { await Task.yield() }
+    #expect(engine.commandInFlight)
+    engine.cancelCommand()
+    await waitUntilIdle(engine)
+    #expect(cancelled)
+    #expect(!engine.commandInFlight)
+    #expect(!engine.commandBusy)
+}
+
+@MainActor
+@Test func refusedSubmitNeverBecomesInFlight() async {
+    let engine = DirectiveEngine(aliasPersistenceKey: nil)
+    let changed = ObservationFlag()
+    withObservationTracking { _ = engine.commandInFlight } onChange: { changed.set() }
+
+    engine.submitCommand("  \n")
+    #expect(!engine.commandInFlight)
+    await Task.yield()
+    #expect(!engine.commandInFlight)
+    #expect(!changed.value)
+}
+
+@MainActor
+@Test func commandInFlightNotifiesObserversWhenItFlips() async {
+    let engine = DirectiveEngine(aliasPersistenceKey: nil)
+    engine.registerNavigation(id: "app.summary", title: "Show summary") {
+        DirectiveActionOutcome(spokenSummary: "Showing summary")
+    }
+
+    let accepted = ObservationFlag()
+    withObservationTracking { _ = engine.commandInFlight } onChange: { accepted.set() }
+    engine.submitCommand("Show summary")
+    #expect(accepted.value)
+
+    let finished = ObservationFlag()
+    withObservationTracking { _ = engine.commandInFlight } onChange: { finished.set() }
+    await waitUntilIdle(engine)
+    #expect(finished.value)
+    #expect(!engine.commandInFlight)
+}
+
+@MainActor
+private func waitUntilIdle(_ engine: DirectiveEngine) async {
+    let deadline = ContinuousClock.now + .seconds(2)
+    while engine.commandInFlight && .now < deadline { await Task.yield() }
+}
+
+private final class ObservationFlag: Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: false)
+    var value: Bool { state.withLock { $0 } }
+    func set() { state.withLock { $0 = true } }
 }
 
 @MainActor
