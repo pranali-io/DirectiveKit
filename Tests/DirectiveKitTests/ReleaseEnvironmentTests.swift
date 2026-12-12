@@ -1,13 +1,24 @@
 import Foundation
 import XCTest
+@testable import DirectiveKit
 
-/// A release build of DirectiveKit reads no environment variable and no launch argument. The only read lives in
-/// `Sources/DirectiveKit/Core/DirectiveDebugEnvironment.swift`, inside `#if DEBUG`. CI also checks the release
-/// binary itself (`Scripts/check-release-environment.sh`); this test is the fast tripwire.
+/// A release build of DirectiveKit reads no environment variable, and reads the launch arguments nowhere itself.
+/// The only environment read lives in `Sources/DirectiveKit/Core/DirectiveDebugEnvironment.swift`, inside
+/// `#if DEBUG`. CI also checks the release binary itself (`Scripts/check-release-environment.sh`); this test is
+/// the fast tripwire.
+///
+/// One indirect route stays, by design: `UserDefaults.standard` merges launch arguments, and `DirectiveLexicon`
+/// reads a person's saved aliases through it. Someone who can pass that argument can already write the same
+/// default, so it grants nothing new. No other file may use `UserDefaults`.
 final class ReleaseEnvironmentTests: XCTestCase {
     private static let helperPath = "DirectiveKit/Core/DirectiveDebugEnvironment.swift"
-    /// Any of these outside the helper fails: every route to the environment or the launch arguments starts with one.
-    private static let forbidden = ["ProcessInfo", "getenv", "environ", "CommandLine", "NSArgumentDomain"]
+    private static let aliasStorePath = "DirectiveKit/Heuristics/DirectiveLexicon.swift"
+    /// Any of these outside the helper fails: every direct route to the environment or the launch arguments
+    /// starts with one.
+    private static let forbidden = [
+        "ProcessInfo", "NSProcessInfo", "getenv", "secure_getenv", "environ", "_NSGetEnviron",
+        "CommandLine", "_NSGetArgv", "_NSGetArgc", "NSArgumentDomain",
+    ]
 
     /// True when `token` appears in `text` as a whole identifier (so `environ` does not match `environment`).
     private static func names(_ text: String, _ token: String) -> Bool {
@@ -35,6 +46,7 @@ final class ReleaseEnvironmentTests: XCTestCase {
             scanned += 1
             if relative == Self.helperPath { continue }
             for token in Self.forbidden where Self.names(text, token) { offenders.append("\(relative): \(token)") }
+            if relative != Self.aliasStorePath, Self.names(text, "UserDefaults") { offenders.append("\(relative): UserDefaults") }
         }
         XCTAssertEqual(failed, [], "could not read part of Sources")
         XCTAssertGreaterThan(scanned, 5, "Sources was not scanned")
@@ -59,5 +71,24 @@ final class ReleaseEnvironmentTests: XCTestCase {
         // Outside the conditional the file names none of the forbidden symbols.
         let outside = (lines[..<open] + lines[(close + 1)...]).joined(separator: "\n")
         for token in Self.forbidden { XCTAssertFalse(Self.names(outside, token), token) }
+    }
+
+    /// The debug branch is live: tests build for debug, where the switch turns the echo on and its absence or
+    /// any other value leaves it off. A helper that always answered false would pass the two tests above.
+    func testTheSwitchWorksInADebugBuild() {
+        let name = "PRANALI_TELEMETRY_DEBUG"
+        let before = getenv(name).map { String(cString: $0) }
+        defer { if let before { setenv(name, before, 1) } else { unsetenv(name) } }
+        #if DEBUG
+        setenv(name, "1", 1)
+        XCTAssertTrue(DirectiveDebugEnvironment.telemetryEcho())
+        setenv(name, "true", 1)
+        XCTAssertFalse(DirectiveDebugEnvironment.telemetryEcho())
+        unsetenv(name)
+        XCTAssertFalse(DirectiveDebugEnvironment.telemetryEcho())
+        #else
+        setenv(name, "1", 1)
+        XCTAssertFalse(DirectiveDebugEnvironment.telemetryEcho())
+        #endif
     }
 }
