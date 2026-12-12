@@ -46,6 +46,9 @@ import SwiftUI
     public var commandContext: (@MainActor () -> String)?
     public var onCommandBlocked: (@MainActor (DirectiveExecutionResult) -> Void)?
     public private(set) var commandBusy = false
+    /// True from the moment a command is accepted until it has fully finished.
+    /// Unlike `commandBusy`, it also covers the gap before a submitted command starts running.
+    public var commandInFlight: Bool { commandTask != nil || commandBusy }
     public private(set) var commandProgress: DirectiveJourneyProgress?
     public private(set) var commandConfirmation: DirectiveExecutionResult?
     private var commandTask: Task<Void, Never>?
