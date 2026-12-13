@@ -10,18 +10,31 @@ public enum DirectiveMarkHeight: Sendable, CaseIterable {
     case tall
 }
 
-/// The mark on the voice button. While listening the tip stays still and each
+/// The mark for spoken commands. `DirectiveCommandButton` draws it; use it alone
+/// only on another control that starts listening. While listening the tip stays still and each
 /// ring opens and closes by its own diameter as the voice travels away from the tip.
-struct DirectiveVoiceMark: View {
-    let phase: DirectiveVoiceSession.Phase
-    let level: Double
-    let idleColor: Color
-    let height: DirectiveMarkHeight
+public struct DirectiveVoiceMark: View {
+    private let phase: DirectiveVoiceSession.Phase
+    private let level: Double
+    private let idleColor: Color
+    private let height: DirectiveMarkHeight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var voice = DirectiveVoiceTrail()
     @State private var moving = false
 
-    var body: some View {
+    /// - Parameters:
+    ///   - level: `DirectiveSpeechInput.inputLevel`, from 0 to 1.
+    ///   - idleColor: The color at rest. While listening the mark takes the tint.
+    public init(
+        phase: DirectiveVoiceSession.Phase, level: Double, idleColor: Color = .primary, height: DirectiveMarkHeight = .tall
+    ) {
+        self.phase = phase
+        self.level = level
+        self.idleColor = idleColor
+        self.height = height
+    }
+
+    public var body: some View {
         let listening = phase == .listening
         let spring = height.spring
         ZStack(alignment: .topTrailing) {
