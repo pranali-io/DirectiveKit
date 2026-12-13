@@ -30,8 +30,7 @@ import Foundation
         let expanded = heuristics.expandAliases(in: utterance)
         let trimmedExpanded = expanded.trimmingCharacters(in: .whitespacesAndNewlines)
         if DirectiveKnowledgeCatalog.isQuestionUtterance(trimmedExpanded),
-           trimmedExpanded.range(of: #"(?i)\bthen\b"#, options: .regularExpression) == nil,
-           trimmedExpanded.range(of: #"(?i)\band\s+(?:explain|describe|define|what|why|how)\b"#, options: .regularExpression) == nil {
+           trimmedExpanded.range(of: #"(?i)\b(?:and|then)\s+(?:explain|describe|define|what|why|how)\b"#, options: .regularExpression) == nil {
             return DirectivePlan(utterance: utterance, commands: [
                 DirectiveCommand(
                     actionID: DirectiveKnowledgeCatalog.explainActionID,
@@ -228,8 +227,7 @@ import Foundation
         let lower = clause.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
 
         // 0. Read-only interrogative guardrail: questions must never trigger mutations.
-        if DirectiveKnowledgeCatalog.isQuestionUtterance(clause),
-           registry.resolve(actionID: DirectiveKnowledgeCatalog.explainActionID, scope: nil) != nil {
+        if DirectiveKnowledgeCatalog.isQuestionUtterance(clause) {
             return [DirectiveCommand(
                 actionID: DirectiveKnowledgeCatalog.explainActionID,
                 scope: nil,

@@ -139,9 +139,8 @@ import SwiftUI
     /// Interprets and executes a live spoken or typed utterance immediately through the 3-layer pipeline.
     @discardableResult
     public func process(utterance: String) async -> [DirectiveExecutionResult] {
-        if DirectiveKnowledgeCatalog.isQuestionUtterance(utterance),
-           utterance.range(of: #"(?i)\bthen\b"#, options: .regularExpression) == nil {
-            return [answerKnowledgeQuestion(utterance)]
+        if let questionClauses = pureQuestionClauses(in: utterance) {
+            return questionClauses.map { answerKnowledgeQuestion($0) }
         }
         if commandJourneyEnabled {
             return await runCommand(utterance, context: commandContext?())
@@ -182,9 +181,10 @@ import SwiftUI
     public func submitCommand(_ utterance: String) {
         let trimmed = utterance.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if DirectiveKnowledgeCatalog.isQuestionUtterance(trimmed),
-           trimmed.range(of: #"(?i)\bthen\b"#, options: .regularExpression) == nil {
-            _ = answerKnowledgeQuestion(trimmed)
+        if let questionClauses = pureQuestionClauses(in: trimmed) {
+            for clause in questionClauses {
+                _ = answerKnowledgeQuestion(clause)
+            }
             return
         }
         guard !commandBusy, commandTask == nil else { return }
@@ -194,6 +194,36 @@ import SwiftUI
             defer { self.commandTask = nil }
             _ = await self.runCommand(utterance, context: context)
         }
+    }
+
+    private func pureQuestionClauses(in utterance: String) -> [String]? {
+        let trimmed = utterance.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if DirectiveKnowledgeCatalog.isQuestionUtterance(trimmed),
+           trimmed.range(of: #"(?i)\b(?:and|then)\s+(?:explain|describe|define|what|why|how)\b"#, options: .regularExpression) == nil {
+            return [trimmed]
+        }
+        let pattern = #"(?i)\s+(?:and\s+then|then|and)\s+(?=(?:explain|describe|define|what|why|how)\b)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let ns = trimmed as NSString
+        let matches = regex.matches(in: trimmed, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return nil }
+        var clauses: [String] = []
+        var cursor = 0
+        for m in matches {
+            let piece = ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !piece.isEmpty { clauses.append(piece) }
+            cursor = m.range.location + m.range.length
+        }
+        if cursor < ns.length {
+            let tail = ns.substring(from: cursor).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty { clauses.append(tail) }
+        }
+        guard clauses.count > 1, clauses.allSatisfy({ DirectiveKnowledgeCatalog.isQuestionUtterance($0) }) else {
+            return nil
+        }
+        return clauses
     }
 
     @discardableResult

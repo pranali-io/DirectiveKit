@@ -54,7 +54,6 @@ public struct DirectiveVoiceMark: View {
             .frame(width: frameWidth, height: frameHeight)
             if listening {
                 Circle().fill(.tint).frame(width: dotSize, height: dotSize)
-                    .offset(x: 2 * scale)
             }
         }
         .onChange(of: level) { _, level in

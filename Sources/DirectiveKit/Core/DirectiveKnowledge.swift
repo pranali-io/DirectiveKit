@@ -90,7 +90,7 @@ public struct DirectiveKnowledgeAnswer: Equatable, Sendable {
             #"\bmeaning\s+of\b"#,
             #"\bexplain\s+(?:the\s+)?\w+"#,
             #"^(?:is|are|does|should)\s+(?!you\b|not\b)\S+"#,
-            #"^(?:do|can)\s+(?!you\b|not\b|n['’]?t\b).+\b(?:mean|work|include|support|affect|change|keep|apply|preserve|use|save|export|run|need|require|help|remove|reduce|increase|fix)\b"#
+            #"^(?:do|can|will|would)\s+(?!you\b|not\b|n['’]?t\b).+\b(?:mean|work|include|support|affect|change|keep|apply|preserve|use|save|export|run|need|require|help|remove|reduce|increase|fix)\b"#
         ]
         for pattern in questionPatterns {
             if lower.range(of: pattern, options: .regularExpression) != nil {
