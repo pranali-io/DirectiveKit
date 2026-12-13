@@ -145,8 +145,10 @@ public struct DirectiveBrief: Identifiable, Equatable, Sendable {
             let matches = regex.matches(in: normalized, range: NSRange(location: 0, length: ns.length))
             var cursor = 0
             for m in matches {
-                let piece = ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+                let delimiter = ns.substring(with: m.range)
+                let rawPiece = ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
                     .trimmingCharacters(in: .whitespacesAndNewlines)
+                let piece = delimiter.contains("?") ? "\(rawPiece)?" : rawPiece
                 if !piece.isEmpty { out.append(piece) }
                 cursor = m.range.location + m.range.length
             }

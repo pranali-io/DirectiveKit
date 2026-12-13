@@ -81,16 +81,24 @@ public struct DirectiveKnowledgeAnswer: Equatable, Sendable {
         guard !trimmed.isEmpty else { return false }
         let lower = trimmed.lowercased()
 
+        // Explicit polite imperative requests ("Could you export the clip?", "Can you analyze?")
+        // remain actionable commands unless they ask for an explanation.
+        let politeActionPrefix = #"^(?:please\s+)?(?:could|would|can|will)\s+you\b"#
         let questionPatterns = [
             #"^(?:please\s+)?(?:what(?:'s|\s+is|\s+are|\s+does|\s+do)?|how(?:\s+does|\s+do|\s+to|\s+can\s+i)?|why(?:\s+does|\s+is|\s+are)?|explain|describe|define|tell\s+me\s+about|help\s+with|meaning\s+of|what\s+is\s+the\s+meaning\s+of)\b"#,
             #"\bwhat\s+(?:does|do|is)\b.+\b(?:mean|do|for)\b"#,
             #"\bmeaning\s+of\b"#,
-            #"\bexplain\s+(?:the\s+)?\w+"#
+            #"\bexplain\s+(?:the\s+)?\w+"#,
+            #"^(?:is|are|does|should)\s+(?!you\b|not\b)\S+"#,
+            #"^(?:do|can)\s+(?!you\b|not\b|n['’]?t\b).+\b(?:mean|work|include|support|affect|change|keep|apply|preserve|use|save|export|run|need|require|help|remove|reduce|increase|fix)\b"#
         ]
         for pattern in questionPatterns {
             if lower.range(of: pattern, options: .regularExpression) != nil {
                 return true
             }
+        }
+        if lower.range(of: politeActionPrefix, options: .regularExpression) != nil {
+            return false
         }
         return trimmed.hasSuffix("?")
     }
@@ -198,10 +206,12 @@ public struct DirectiveKnowledgeAnswer: Equatable, Sendable {
             return 1.0
         }
         if !normalizedSubject.isEmpty {
-            if normalizedTitle.contains(normalizedSubject) || normalizedAliases.contains(where: { $0.contains(normalizedSubject) }) {
+            if containsWholePhrase(normalizedTitle, phrase: normalizedSubject) ||
+                normalizedAliases.contains(where: { containsWholePhrase($0, phrase: normalizedSubject) }) {
                 return 0.90
             }
-            if normalizedSubject.contains(normalizedTitle) || normalizedAliases.contains(where: { !$0.isEmpty && normalizedSubject.contains($0) }) {
+            if containsWholePhrase(normalizedSubject, phrase: normalizedTitle) ||
+                normalizedAliases.contains(where: { !$0.isEmpty && containsWholePhrase(normalizedSubject, phrase: $0) }) {
                 return 0.85
             }
         }
@@ -239,6 +249,12 @@ public struct DirectiveKnowledgeAnswer: Equatable, Sendable {
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
+    }
+
+    private static func containsWholePhrase(_ haystack: String, phrase: String) -> Bool {
+        guard !phrase.isEmpty else { return false }
+        let escaped = NSRegularExpression.escapedPattern(for: phrase)
+        return haystack.range(of: "(?:^|\\b)\(escaped)(?:\\b|$)", options: .regularExpression) != nil
     }
 
     private static func similarity(_ a: String, _ b: String) -> Double {

@@ -86,7 +86,7 @@ import Observation
             case .delta, .none: isAbsoluteSet = false
             case .bool, .number, .text: isAbsoluteSet = !cmd.isUndo && cmd.checkpointName == nil
             }
-            if isAbsoluteSet && !cmd.waitForPrevious {
+            if isAbsoluteSet && !cmd.waitForPrevious && cmd.actionID != DirectiveKnowledgeCatalog.explainActionID {
                 if let prevIdx = kept.lastIndex(where: { $0.targetKey == cmd.targetKey && !$0.isUndo && $0.checkpointName == nil }) {
                     let hasBarrierAfter = kept[(prevIdx + 1)...].contains(where: \.waitForPrevious)
                     if !hasBarrierAfter {

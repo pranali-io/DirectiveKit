@@ -139,6 +139,10 @@ import SwiftUI
     /// Interprets and executes a live spoken or typed utterance immediately through the 3-layer pipeline.
     @discardableResult
     public func process(utterance: String) async -> [DirectiveExecutionResult] {
+        if DirectiveKnowledgeCatalog.isQuestionUtterance(utterance),
+           utterance.range(of: #"(?i)\bthen\b"#, options: .regularExpression) == nil {
+            return [answerKnowledgeQuestion(utterance)]
+        }
         if commandJourneyEnabled {
             return await runCommand(utterance, context: commandContext?())
         }
@@ -176,14 +180,36 @@ import SwiftUI
     }
 
     public func submitCommand(_ utterance: String) {
-        guard !commandBusy, commandTask == nil,
-              !utterance.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let trimmed = utterance.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if DirectiveKnowledgeCatalog.isQuestionUtterance(trimmed),
+           trimmed.range(of: #"(?i)\bthen\b"#, options: .regularExpression) == nil {
+            _ = answerKnowledgeQuestion(trimmed)
+            return
+        }
+        guard !commandBusy, commandTask == nil else { return }
         let context = commandContext?()
         commandTask = Task { [weak self] in
             guard let self else { return }
             defer { self.commandTask = nil }
             _ = await self.runCommand(utterance, context: context)
         }
+    }
+
+    @discardableResult
+    private func answerKnowledgeQuestion(_ utterance: String) -> DirectiveExecutionResult {
+        lastUtterance = utterance
+        let cmd = DirectiveCommand(actionID: DirectiveKnowledgeCatalog.explainActionID, value: .text(utterance))
+        if let answer = knowledge.answer(for: utterance, registry: registry) {
+            lastKnowledgeAnswer = answer
+            let summary = "\(answer.title): \(answer.explanation)"
+            lastStatusSummary = summary
+            return DirectiveExecutionResult(command: cmd, status: .executed, spokenSummary: summary, waveIndex: 0)
+        }
+        lastKnowledgeAnswer = nil
+        let fallback = "No feature guide matched that question. Try opening Quick Guide."
+        lastStatusSummary = fallback
+        return DirectiveExecutionResult(command: cmd, status: .failed, spokenSummary: fallback, waveIndex: 0)
     }
 
     public func cancelCommand() {

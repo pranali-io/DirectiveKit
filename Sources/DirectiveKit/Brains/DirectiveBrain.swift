@@ -28,14 +28,28 @@ import Foundation
         utterance: String, registry: DirectiveRegistry, memory: DirectiveMemory, preservingGaps: Bool
     ) -> DirectivePlan {
         let expanded = heuristics.expandAliases(in: utterance)
+        let trimmedExpanded = expanded.trimmingCharacters(in: .whitespacesAndNewlines)
+        if DirectiveKnowledgeCatalog.isQuestionUtterance(trimmedExpanded),
+           trimmedExpanded.range(of: #"(?i)\bthen\b"#, options: .regularExpression) == nil,
+           trimmedExpanded.range(of: #"(?i)\band\s+(?:explain|describe|define|what|why|how)\b"#, options: .regularExpression) == nil {
+            return DirectivePlan(utterance: utterance, commands: [
+                DirectiveCommand(
+                    actionID: DirectiveKnowledgeCatalog.explainActionID,
+                    scope: nil,
+                    value: .text(trimmedExpanded),
+                    waitForPrevious: false,
+                    sourceClause: preservingGaps ? trimmedExpanded : nil
+                )
+            ], brainSource: name)
+        }
         let clauses = splitClausesWithSequencing(expanded)
         var commands: [DirectiveCommand] = []
         var activeScope: String? = nil
 
         for segment in clauses {
+            if segment.waitForPrevious { activeScope = nil }
             let trimmedSegment = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if DirectiveKnowledgeCatalog.isQuestionUtterance(trimmedSegment),
-               registry.resolve(actionID: DirectiveKnowledgeCatalog.explainActionID, scope: nil) != nil {
+            if DirectiveKnowledgeCatalog.isQuestionUtterance(trimmedSegment) {
                 commands.append(DirectiveCommand(
                     actionID: DirectiveKnowledgeCatalog.explainActionID,
                     scope: nil,
@@ -51,7 +65,6 @@ import Foundation
 
             // Detect mid-sentence override markers ("no wait", "actually", "make that", "instead")
             let isCorrection = segment.isOverride
-            if segment.waitForPrevious { activeScope = nil }
 
             // Extract optional target scope ("on A1", "FX30", "all cameras", "living room")
             let (scopeFound, remainder) = extractScope(from: cleaned, registry: registry)

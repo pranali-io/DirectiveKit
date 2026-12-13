@@ -35,13 +35,13 @@ public struct DirectiveVoiceMark: View {
         self.level = level
         self.idleColor = idleColor
         self.height = height
-        self.scale = min(max(scale, 0.5), 1.5)
+        self.scale = scale.isFinite ? min(max(scale, 0.5), 1.5) : 1.0
     }
 
     public var body: some View {
         let listening = phase == .listening
         let spring = height.spring
-        let frameWidth = (22 * scale).rounded(.up)
+        let frameWidth = (22 * scale).rounded(.up) + (listening ? (2 * scale).rounded(.up) : 0)
         let frameHeight = (21 * scale).rounded(.up)
         let dotSize = max(3, (4 * scale).rounded())
         ZStack(alignment: .topTrailing) {
