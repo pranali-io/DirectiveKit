@@ -14,10 +14,12 @@ public struct DirectiveCommandButton: View {
     private let showsFeedback: Bool
     private let managesSceneLifecycle: Bool
     private let idleColor: Color
+    private let markHeight: DirectiveMarkHeight
 
     public init(
         engine: DirectiveEngine, suggestion: String? = nil, showSuggestionInToolbar: Bool = false,
-        showsFeedback: Bool = true, managesSceneLifecycle: Bool = true, idleColor: Color = .primary
+        showsFeedback: Bool = true, managesSceneLifecycle: Bool = true, idleColor: Color = .primary,
+        markHeight: DirectiveMarkHeight = .tall
     ) {
         self.engine = engine
         self.suggestion = suggestion
@@ -25,6 +27,7 @@ public struct DirectiveCommandButton: View {
         self.showsFeedback = showsFeedback
         self.managesSceneLifecycle = managesSceneLifecycle
         self.idleColor = idleColor
+        self.markHeight = markHeight
     }
 
     public var body: some View {
@@ -37,14 +40,14 @@ public struct DirectiveCommandButton: View {
 
     private var control: some View {
         HStack(spacing: 5) {
-            waveformButton
+            voiceButton
             if showsFeedback && (engine.voiceSession.hasInlineContent || showSuggestionInToolbar) {
                 DirectiveCommandFeedback(engine: engine, idleSuggestion: showSuggestionInToolbar ? suggestion : nil)
             }
         }
     }
 
-    private var waveformButton: some View {
+    private var voiceButton: some View {
         let session = engine.voiceSession
         let typing = session.phase == .typing
         let label = engine.commandBusy ? "Stop command" :
@@ -55,7 +58,8 @@ public struct DirectiveCommandButton: View {
                     Image(systemName: "stop.fill").font(.caption.weight(.semibold))
                         .foregroundStyle(.tint)
                 } else {
-                    DirectiveWaveform(phase: session.phase, level: engine.speech.inputLevel, idleColor: idleColor)
+                    DirectiveVoiceMark(phase: session.phase, level: engine.speech.inputLevel, idleColor: idleColor,
+                                       height: markHeight)
                 }
             }
             #if os(iOS)
@@ -85,40 +89,6 @@ public struct DirectiveCommandButton: View {
         .contextMenu {
             Button("Type Command", systemImage: "keyboard", action: session.openTyping)
         }
-    }
-}
-
-private struct DirectiveWaveform: View {
-    let phase: DirectiveVoiceSession.Phase
-    let level: Double
-    let idleColor: Color
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        ZStack(alignment: .topTrailing) {
-            HStack(spacing: 1.6) {
-                ForEach(Array([4.0, 8, 12, 16, 12, 8, 4].enumerated()), id: \.offset) { index, height in
-                    let live = phase == .listening && !reduceMotion
-                    let alternate = index.isMultiple(of: 2)
-                    Group {
-                        if phase == .listening {
-                            Capsule().fill(.tint)
-                        } else {
-                            Capsule().fill(idleColor)
-                        }
-                    }
-                    .frame(width: 1.6, height: height + (live && alternate ? 4 * level : 0))
-                    .offset(y: live && alternate ? (index.isMultiple(of: 4) ? -2 : 2) * level : 0)
-                }
-            }
-            .frame(width: 22, height: 21)
-            if phase == .listening {
-                Circle().fill(.tint).frame(width: 4, height: 4)
-                    .offset(x: 2)
-            }
-        }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: level)
-        .accessibilityHidden(true)
     }
 }
 
