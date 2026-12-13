@@ -139,4 +139,33 @@ struct DirectiveKnowledgeTests {
         let resolvedScale = mirror.children.first(where: { $0.label == "scale" })?.value as? Double
         #expect(resolvedScale == 1.0)
     }
+
+    @Test("Repeated identical questions yield distinct answer IDs and idle submitCommand syncs progress")
+    @MainActor
+    func repeatedQuestionIDsAndSubmitSessionSync() {
+        let engine = DirectiveEngine(aliasPersistenceKey: nil)
+        engine.knowledge.register(DirectiveTopicDescriptor(
+            id: "test.social",
+            title: "Social-Ready",
+            aliases: ["social-ready", "social ready", "social"],
+            explanation: "Balances speech and music for social clips."
+        ))
+        var blockedResults: [DirectiveExecutionResult] = []
+        engine.onCommandBlocked = { blockedResults.append($0) }
+
+        engine.submitCommand("What does Social-Ready mean?")
+        let firstAnswer = engine.lastKnowledgeAnswer
+        #expect(firstAnswer?.topicID == "test.social")
+        #expect(engine.commandProgress?.results.count == 1)
+        #expect(engine.commandProgress?.results.first?.status == .executed)
+
+        engine.submitCommand("What does Social-Ready mean?")
+        let secondAnswer = engine.lastKnowledgeAnswer
+        #expect(secondAnswer?.topicID == "test.social")
+        #expect(firstAnswer?.id != secondAnswer?.id)
+
+        engine.submitCommand("What does warp drive mean?")
+        #expect(blockedResults.count == 1)
+        #expect(blockedResults.first?.status == .failed)
+    }
 }

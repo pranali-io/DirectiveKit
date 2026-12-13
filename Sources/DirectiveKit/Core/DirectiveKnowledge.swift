@@ -28,7 +28,8 @@ public struct DirectiveTopicDescriptor: Identifiable, Sendable, Equatable {
 }
 
 /// The resolved answer for a read-only UI feature question.
-public struct DirectiveKnowledgeAnswer: Equatable, Sendable {
+public struct DirectiveKnowledgeAnswer: Equatable, Identifiable, Sendable {
+    public let id: UUID
     public let topicID: String
     public let title: String
     public let explanation: String
@@ -36,12 +37,14 @@ public struct DirectiveKnowledgeAnswer: Equatable, Sendable {
     public let confidence: Double
 
     public init(
+        id: UUID = UUID(),
         topicID: String,
         title: String,
         explanation: String,
         relatedActionID: String? = nil,
         confidence: Double
     ) {
+        self.id = id
         self.topicID = topicID
         self.title = title
         self.explanation = explanation

@@ -356,6 +356,11 @@ private struct DirectiveToolbarCommandField: NSViewRepresentable {
                 window.makeFirstResponder(self)
             }
         }
+
+        override func setAccessibilityValue(_ accessibilityValue: Any?) {
+            super.setAccessibilityValue(accessibilityValue)
+            NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: self)
+        }
     }
 }
 #endif

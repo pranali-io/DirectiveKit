@@ -182,8 +182,20 @@ import SwiftUI
         let trimmed = utterance.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if let questionClauses = pureQuestionClauses(in: trimmed) {
+            let canUpdateSession = !commandBusy && commandTask == nil && commandConfirmation == nil
+            if canUpdateSession {
+                voiceSession.commandWillRun()
+            }
+            var results: [DirectiveExecutionResult] = []
             for clause in questionClauses {
-                _ = answerKnowledgeQuestion(clause)
+                results.append(answerKnowledgeQuestion(clause))
+            }
+            if canUpdateSession {
+                commandProgress = DirectiveJourneyProgress(totalSteps: results.count, activeStep: nil, results: results)
+                if let last = results.last, last.status == .failed {
+                    onCommandBlocked?(last)
+                }
+                voiceSession.commandDidFinish()
             }
             return
         }
