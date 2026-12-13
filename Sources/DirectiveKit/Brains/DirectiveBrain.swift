@@ -33,6 +33,19 @@ import Foundation
         var activeScope: String? = nil
 
         for segment in clauses {
+            let trimmedSegment = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if DirectiveKnowledgeCatalog.isQuestionUtterance(trimmedSegment),
+               registry.resolve(actionID: DirectiveKnowledgeCatalog.explainActionID, scope: nil) != nil {
+                commands.append(DirectiveCommand(
+                    actionID: DirectiveKnowledgeCatalog.explainActionID,
+                    scope: nil,
+                    value: .text(trimmedSegment),
+                    waitForPrevious: segment.waitForPrevious,
+                    sourceClause: preservingGaps ? trimmedSegment : nil
+                ))
+                continue
+            }
+
             let cleaned = stripFillerPrefix(segment.text)
             guard !cleaned.isEmpty else { continue }
 
@@ -200,6 +213,17 @@ import Foundation
         memory: DirectiveMemory
     ) -> [DirectiveCommand] {
         let lower = clause.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // 0. Read-only interrogative guardrail: questions must never trigger mutations.
+        if DirectiveKnowledgeCatalog.isQuestionUtterance(clause),
+           registry.resolve(actionID: DirectiveKnowledgeCatalog.explainActionID, scope: nil) != nil {
+            return [DirectiveCommand(
+                actionID: DirectiveKnowledgeCatalog.explainActionID,
+                scope: nil,
+                value: .text(clause),
+                waitForPrevious: waitForPrevious
+            )]
+        }
 
         // 1. Layer 2 exact heuristic / idiom match (fastest path)
         if let exact = heuristics.matchExactRule(clause: lower, inferredScope: scope) {

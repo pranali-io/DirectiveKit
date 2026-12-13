@@ -23,6 +23,8 @@ import SwiftUI
     public let appleBrain = AppleFoundationBrain()
     public let openAIBrain: OpenAIRealtimeBrain
     public let hybridBrain: HybridDirectiveBrain
+    public let knowledge = DirectiveKnowledgeCatalog()
+    public private(set) var lastKnowledgeAnswer: DirectiveKnowledgeAnswer?
 
     public var brainPreference: BrainPreference = .appleOnDevice {
         didSet { syncBrainSelection() }
@@ -82,6 +84,34 @@ import SwiftUI
             }
         }
         syncBrainSelection()
+        registerKnowledgeAction()
+    }
+
+    private func registerKnowledgeAction() {
+        registry.register(DirectiveActionDescriptor(
+            id: DirectiveKnowledgeCatalog.explainActionID,
+            title: "Explain feature",
+            summary: "Answers a question about an app feature without changing settings.",
+            parameter: .text(placeholder: "Question"),
+            safety: .immediate,
+            execution: .parallel,
+            isReadOnlyCheck: true,
+            presentation: .display
+        )) { [weak self] inv in
+            guard let self else {
+                return DirectiveActionOutcome(succeeded: false, spokenSummary: "Help unavailable")
+            }
+            let query = inv.value.asString ?? inv.utterance
+            if let answer = self.knowledge.answer(for: query, registry: self.registry) {
+                self.lastKnowledgeAnswer = answer
+                return DirectiveActionOutcome(spokenSummary: "\(answer.title): \(answer.explanation)")
+            }
+            self.lastKnowledgeAnswer = nil
+            return DirectiveActionOutcome(
+                succeeded: false,
+                spokenSummary: "No feature guide matched that question. Try opening Quick Guide."
+            )
+        }
     }
 
     private func syncBrainSelection() {
