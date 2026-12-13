@@ -28,17 +28,42 @@ import Foundation
         utterance: String, registry: DirectiveRegistry, memory: DirectiveMemory, preservingGaps: Bool
     ) -> DirectivePlan {
         let expanded = heuristics.expandAliases(in: utterance)
+        let trimmedExpanded = expanded.trimmingCharacters(in: .whitespacesAndNewlines)
+        if DirectiveKnowledgeCatalog.isQuestionUtterance(trimmedExpanded),
+           trimmedExpanded.range(of: #"(?i)\b(?:and|then)\s+(?:explain|describe|define|what|why|how)\b"#, options: .regularExpression) == nil {
+            return DirectivePlan(utterance: utterance, commands: [
+                DirectiveCommand(
+                    actionID: DirectiveKnowledgeCatalog.explainActionID,
+                    scope: nil,
+                    value: .text(trimmedExpanded),
+                    waitForPrevious: false,
+                    sourceClause: preservingGaps ? trimmedExpanded : nil
+                )
+            ], brainSource: name)
+        }
         let clauses = splitClausesWithSequencing(expanded)
         var commands: [DirectiveCommand] = []
         var activeScope: String? = nil
 
         for segment in clauses {
+            if segment.waitForPrevious { activeScope = nil }
+            let trimmedSegment = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if DirectiveKnowledgeCatalog.isQuestionUtterance(trimmedSegment) {
+                commands.append(DirectiveCommand(
+                    actionID: DirectiveKnowledgeCatalog.explainActionID,
+                    scope: nil,
+                    value: .text(trimmedSegment),
+                    waitForPrevious: segment.waitForPrevious,
+                    sourceClause: preservingGaps ? trimmedSegment : nil
+                ))
+                continue
+            }
+
             let cleaned = stripFillerPrefix(segment.text)
             guard !cleaned.isEmpty else { continue }
 
             // Detect mid-sentence override markers ("no wait", "actually", "make that", "instead")
             let isCorrection = segment.isOverride
-            if segment.waitForPrevious { activeScope = nil }
 
             // Extract optional target scope ("on A1", "FX30", "all cameras", "living room")
             let (scopeFound, remainder) = extractScope(from: cleaned, registry: registry)
@@ -200,6 +225,16 @@ import Foundation
         memory: DirectiveMemory
     ) -> [DirectiveCommand] {
         let lower = clause.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // 0. Read-only interrogative guardrail: questions must never trigger mutations.
+        if DirectiveKnowledgeCatalog.isQuestionUtterance(clause) {
+            return [DirectiveCommand(
+                actionID: DirectiveKnowledgeCatalog.explainActionID,
+                scope: nil,
+                value: .text(clause),
+                waitForPrevious: waitForPrevious
+            )]
+        }
 
         // 1. Layer 2 exact heuristic / idiom match (fastest path)
         if let exact = heuristics.matchExactRule(clause: lower, inferredScope: scope) {

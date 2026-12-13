@@ -15,11 +15,12 @@ public struct DirectiveCommandButton: View {
     private let managesSceneLifecycle: Bool
     private let idleColor: Color
     private let markHeight: DirectiveMarkHeight
+    private let markScale: Double
 
     public init(
         engine: DirectiveEngine, suggestion: String? = nil, showSuggestionInToolbar: Bool = false,
         showsFeedback: Bool = true, managesSceneLifecycle: Bool = true, idleColor: Color = .primary,
-        markHeight: DirectiveMarkHeight = .tall
+        markHeight: DirectiveMarkHeight = .tall, markScale: Double = 1.0
     ) {
         self.engine = engine
         self.suggestion = suggestion
@@ -28,6 +29,7 @@ public struct DirectiveCommandButton: View {
         self.managesSceneLifecycle = managesSceneLifecycle
         self.idleColor = idleColor
         self.markHeight = markHeight
+        self.markScale = markScale
     }
 
     public var body: some View {
@@ -59,7 +61,7 @@ public struct DirectiveCommandButton: View {
                         .foregroundStyle(.tint)
                 } else {
                     DirectiveVoiceMark(phase: session.phase, level: engine.speech.inputLevel, idleColor: idleColor,
-                                       height: markHeight)
+                                       height: markHeight, scale: markScale)
                 }
             }
             #if os(iOS)
@@ -353,6 +355,11 @@ private struct DirectiveToolbarCommandField: NSViewRepresentable {
                 guard let self, let window, self.window === window else { return }
                 window.makeFirstResponder(self)
             }
+        }
+
+        override func setAccessibilityValue(_ accessibilityValue: Any?) {
+            super.setAccessibilityValue(accessibilityValue)
+            NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: self)
         }
     }
 }

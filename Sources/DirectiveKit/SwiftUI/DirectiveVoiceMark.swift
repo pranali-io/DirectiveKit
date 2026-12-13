@@ -18,6 +18,7 @@ public struct DirectiveVoiceMark: View {
     private let level: Double
     private let idleColor: Color
     private let height: DirectiveMarkHeight
+    private let scale: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var voice = DirectiveVoiceTrail()
     @State private var moving = false
@@ -25,29 +26,34 @@ public struct DirectiveVoiceMark: View {
     /// - Parameters:
     ///   - level: `DirectiveSpeechInput.inputLevel`, from 0 to 1.
     ///   - idleColor: The color at rest. While listening the mark takes the tint.
+    ///   - scale: Optical scale factor applied uniformly around the mark center (default `1.0`).
     public init(
-        phase: DirectiveVoiceSession.Phase, level: Double, idleColor: Color = .primary, height: DirectiveMarkHeight = .tall
+        phase: DirectiveVoiceSession.Phase, level: Double, idleColor: Color = .primary,
+        height: DirectiveMarkHeight = .tall, scale: Double = 1.0
     ) {
         self.phase = phase
         self.level = level
         self.idleColor = idleColor
         self.height = height
+        self.scale = scale.isFinite ? min(max(scale, 0.5), 1.5) : 1.0
     }
 
     public var body: some View {
         let listening = phase == .listening
         let spring = height.spring
+        let frameWidth = (22 * scale).rounded(.up) + (listening ? (2 * scale).rounded(.up) : 0)
+        let frameHeight = (21 * scale).rounded(.up)
+        let dotSize = max(3, (4 * scale).rounded())
         ZStack(alignment: .topTrailing) {
             TimelineView(.animation(minimumInterval: 1 / 60, paused: !moving || reduceMotion)) { context in
                 let sizes = moving && !reduceMotion ? voice.sizes(at: context.date.timeIntervalSinceReferenceDate)
                     : DirectiveMarkSpring.atRest
-                Mark(spring: spring, sizes: sizes)
+                Mark(spring: spring, sizes: sizes, scale: scale)
                     .fill(listening ? AnyShapeStyle(.tint) : AnyShapeStyle(idleColor))
             }
-            .frame(width: 22, height: 21)
+            .frame(width: frameWidth, height: frameHeight)
             if listening {
-                Circle().fill(.tint).frame(width: 4, height: 4)
-                    .offset(x: 2)
+                Circle().fill(.tint).frame(width: dotSize, height: dotSize)
             }
         }
         .onChange(of: level) { _, level in
@@ -69,10 +75,17 @@ public struct DirectiveVoiceMark: View {
     private struct Mark: Shape {
         let spring: DirectiveMarkSpring
         let sizes: [Double]
+        let scale: Double
 
         func path(in rect: CGRect) -> Path {
-            spring.parts(sizes: sizes).reduce(into: Path()) { $0.addPath($1) }
-                .offsetBy(dx: rect.midX - 12, dy: rect.midY - 12)
+            let base = spring.parts(sizes: sizes).reduce(into: Path()) { $0.addPath($1) }
+            guard abs(scale - 1.0) > 0.0001 else {
+                return base.offsetBy(dx: rect.midX - 12, dy: rect.midY - 12)
+            }
+            let transform = CGAffineTransform(translationX: rect.midX, y: rect.midY)
+                .scaledBy(x: scale, y: scale)
+                .translatedBy(x: -12, y: -12)
+            return base.applying(transform)
         }
     }
 }

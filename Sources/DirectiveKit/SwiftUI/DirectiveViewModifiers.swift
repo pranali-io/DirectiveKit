@@ -23,6 +23,8 @@ import SwiftUI
     public let appleBrain = AppleFoundationBrain()
     public let openAIBrain: OpenAIRealtimeBrain
     public let hybridBrain: HybridDirectiveBrain
+    public let knowledge = DirectiveKnowledgeCatalog()
+    public private(set) var lastKnowledgeAnswer: DirectiveKnowledgeAnswer?
 
     public var brainPreference: BrainPreference = .appleOnDevice {
         didSet { syncBrainSelection() }
@@ -82,6 +84,34 @@ import SwiftUI
             }
         }
         syncBrainSelection()
+        registerKnowledgeAction()
+    }
+
+    private func registerKnowledgeAction() {
+        registry.register(DirectiveActionDescriptor(
+            id: DirectiveKnowledgeCatalog.explainActionID,
+            title: "Explain feature",
+            summary: "Answers a question about an app feature without changing settings.",
+            parameter: .text(placeholder: "Question"),
+            safety: .immediate,
+            execution: .parallel,
+            isReadOnlyCheck: true,
+            presentation: .display
+        )) { [weak self] inv in
+            guard let self else {
+                return DirectiveActionOutcome(succeeded: false, spokenSummary: "Help unavailable")
+            }
+            let query = inv.value.asString ?? inv.utterance
+            if let answer = self.knowledge.answer(for: query, registry: self.registry) {
+                self.lastKnowledgeAnswer = answer
+                return DirectiveActionOutcome(spokenSummary: "\(answer.title): \(answer.explanation)")
+            }
+            self.lastKnowledgeAnswer = nil
+            return DirectiveActionOutcome(
+                succeeded: false,
+                spokenSummary: "No feature guide matched that question. Try opening Quick Guide."
+            )
+        }
     }
 
     private func syncBrainSelection() {
@@ -109,6 +139,9 @@ import SwiftUI
     /// Interprets and executes a live spoken or typed utterance immediately through the 3-layer pipeline.
     @discardableResult
     public func process(utterance: String) async -> [DirectiveExecutionResult] {
+        if let questionClauses = pureQuestionClauses(in: utterance) {
+            return questionClauses.map { answerKnowledgeQuestion($0) }
+        }
         if commandJourneyEnabled {
             return await runCommand(utterance, context: commandContext?())
         }
@@ -146,14 +179,79 @@ import SwiftUI
     }
 
     public func submitCommand(_ utterance: String) {
-        guard !commandBusy, commandTask == nil,
-              !utterance.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let trimmed = utterance.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let questionClauses = pureQuestionClauses(in: trimmed) {
+            let canUpdateSession = !commandBusy && commandTask == nil && commandConfirmation == nil
+            if canUpdateSession {
+                voiceSession.commandWillRun()
+            }
+            var results: [DirectiveExecutionResult] = []
+            for clause in questionClauses {
+                results.append(answerKnowledgeQuestion(clause))
+            }
+            if canUpdateSession {
+                commandProgress = DirectiveJourneyProgress(totalSteps: results.count, activeStep: nil, results: results)
+                if let last = results.last, last.status == .failed {
+                    onCommandBlocked?(last)
+                }
+                voiceSession.commandDidFinish()
+            }
+            return
+        }
+        guard !commandBusy, commandTask == nil else { return }
         let context = commandContext?()
         commandTask = Task { [weak self] in
             guard let self else { return }
             defer { self.commandTask = nil }
             _ = await self.runCommand(utterance, context: context)
         }
+    }
+
+    private func pureQuestionClauses(in utterance: String) -> [String]? {
+        let trimmed = utterance.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if DirectiveKnowledgeCatalog.isQuestionUtterance(trimmed),
+           trimmed.range(of: #"(?i)\b(?:and|then)\s+(?:explain|describe|define|what|why|how)\b"#, options: .regularExpression) == nil {
+            return [trimmed]
+        }
+        let pattern = #"(?i)\s+(?:and\s+then|then|and)\s+(?=(?:explain|describe|define|what|why|how)\b)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let ns = trimmed as NSString
+        let matches = regex.matches(in: trimmed, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return nil }
+        var clauses: [String] = []
+        var cursor = 0
+        for m in matches {
+            let piece = ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !piece.isEmpty { clauses.append(piece) }
+            cursor = m.range.location + m.range.length
+        }
+        if cursor < ns.length {
+            let tail = ns.substring(from: cursor).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty { clauses.append(tail) }
+        }
+        guard clauses.count > 1, clauses.allSatisfy({ DirectiveKnowledgeCatalog.isQuestionUtterance($0) }) else {
+            return nil
+        }
+        return clauses
+    }
+
+    @discardableResult
+    private func answerKnowledgeQuestion(_ utterance: String) -> DirectiveExecutionResult {
+        lastUtterance = utterance
+        let cmd = DirectiveCommand(actionID: DirectiveKnowledgeCatalog.explainActionID, value: .text(utterance))
+        if let answer = knowledge.answer(for: utterance, registry: registry) {
+            lastKnowledgeAnswer = answer
+            let summary = "\(answer.title): \(answer.explanation)"
+            lastStatusSummary = summary
+            return DirectiveExecutionResult(command: cmd, status: .executed, spokenSummary: summary, waveIndex: 0)
+        }
+        lastKnowledgeAnswer = nil
+        let fallback = "No feature guide matched that question. Try opening Quick Guide."
+        lastStatusSummary = fallback
+        return DirectiveExecutionResult(command: cmd, status: .failed, spokenSummary: fallback, waveIndex: 0)
     }
 
     public func cancelCommand() {
