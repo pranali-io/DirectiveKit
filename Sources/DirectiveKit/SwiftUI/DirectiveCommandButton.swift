@@ -279,8 +279,12 @@ private struct DirectiveVoiceLifecycle: ViewModifier {
     private var permissionGuide: some View {
         let session = engine.voiceSession
         let guide = VStack(alignment: .leading, spacing: 14) {
-            Label("Voice commands", systemImage: "waveform")
-                .font(.headline)
+            Label {
+                Text("Voice commands")
+            } icon: {
+                DirectiveVoiceMark(phase: .idle, level: 0)
+            }
+            .font(.headline)
             Text("Say a command, then pause to run it. This needs microphone and speech access.")
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
