@@ -67,6 +67,9 @@ enum DirectiveCaptureFailure: Sendable {
     public private(set) var authorizationSummary = "Not requested"
     public var listeningMode: DirectiveListeningMode = .pushToTalk
     public var wakeWords: [String] = ["commander", "camera", "deck"]
+    /// Short domain terms to help Speech recognize commands. Put the most important terms first.
+    /// Brief dictation uses its normal vocabulary.
+    public var commandContextualStrings: [String] = []
     public var preferOnDevice = true
     public var requireOnDevice = false
 
@@ -148,6 +151,25 @@ enum DirectiveCaptureFailure: Sendable {
         requestCommandFinalization(sessionID: sessionID)
     }
 
+    #if canImport(Speech) && canImport(AVFoundation)
+    func makeRecognitionRequest(commandCapture: Bool) -> SFSpeechAudioBufferRecognitionRequest {
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        guard commandCapture || listeningMode != .briefDictation else { return request }
+
+        var seen = Set<String>()
+        var hints: [String] = []
+        for term in commandContextualStrings {
+            let hint = term.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !hint.isEmpty, hint.count <= 64, seen.insert(hint.lowercased()).inserted else { continue }
+            hints.append(hint)
+            if hints.count == 100 { break }
+        }
+        request.contextualStrings = hints
+        return request
+    }
+    #endif
+
     private func start(
         requireOnDevice: Bool, onEvent: (@MainActor (DirectiveCaptureEvent) -> Void)?
     ) async -> Bool {
@@ -226,8 +248,7 @@ enum DirectiveCaptureFailure: Sendable {
         }
         recognizer = rec
 
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
+        let request = makeRecognitionRequest(commandCapture: onEvent != nil)
         if requireOnDevice || (preferOnDevice && rec.supportsOnDeviceRecognition) {
             request.requiresOnDeviceRecognition = true
         }
