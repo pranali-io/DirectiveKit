@@ -47,6 +47,12 @@ import SwiftUI
     }
     public var commandContext: (@MainActor () -> String)?
     public var onCommandBlocked: (@MainActor (DirectiveExecutionResult) -> Void)?
+    /// Called synchronously when a final spoken command is submitted. The returned
+    /// completion receives the results of the initial run unless the run is cancelled.
+    /// Typed input, partial recognition, brief dictation and confirmation replays are excluded.
+    /// Treat the text as sensitive and check consent at submission and completion.
+    @ObservationIgnored public var onSpokenCommandSubmitted: (@MainActor (String) -> SpokenCommandCompletion?)?
+    public typealias SpokenCommandCompletion = @MainActor ([DirectiveExecutionResult]) -> Void
     public private(set) var commandBusy = false
     /// True from the moment a command is accepted until it has fully finished.
     /// Unlike `commandBusy`, it also covers the gap before a submitted command starts running.
@@ -75,11 +81,14 @@ import SwiftUI
         }
         speech.onFinalUtterance = { [weak self] utterance in
             guard let self else { return }
+            let isBrief = self.speech.listeningMode == .briefDictation
+            let completion = isBrief ? nil : self.onSpokenCommandSubmitted?(utterance)
             Task { @MainActor in
-                if self.speech.listeningMode == .briefDictation {
+                if isBrief {
                     _ = try? await self.dictateBrief(utterance)
                 } else {
-                    _ = await self.process(utterance: utterance)
+                    let results = await self.process(utterance: utterance)
+                    if !Task.isCancelled { completion?(results) }
                 }
             }
         }
@@ -179,9 +188,20 @@ import SwiftUI
     }
 
     public func submitCommand(_ utterance: String) {
+        submitCommand(utterance, spoken: false)
+    }
+
+    func submitSpokenCommand(_ utterance: String) {
+        submitCommand(utterance, spoken: true)
+    }
+
+    private func submitCommand(_ utterance: String, spoken: Bool) {
         let trimmed = utterance.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if let questionClauses = pureQuestionClauses(in: trimmed) {
+        let questions = pureQuestionClauses(in: trimmed)
+        guard questions != nil || !commandInFlight else { return }
+        let completion = spoken ? onSpokenCommandSubmitted?(utterance) : nil
+        if let questionClauses = questions {
             let canUpdateSession = !commandBusy && commandTask == nil && commandConfirmation == nil
             if canUpdateSession {
                 voiceSession.commandWillRun()
@@ -197,14 +217,15 @@ import SwiftUI
                 }
                 voiceSession.commandDidFinish()
             }
+            completion?(results)
             return
         }
-        guard !commandBusy, commandTask == nil else { return }
         let context = commandContext?()
         commandTask = Task { [weak self] in
             guard let self else { return }
             defer { self.commandTask = nil }
-            _ = await self.runCommand(utterance, context: context)
+            let results = await self.runCommand(utterance, context: context)
+            if !Task.isCancelled { completion?(results) }
         }
     }
 

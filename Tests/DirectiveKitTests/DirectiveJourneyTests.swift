@@ -183,6 +183,68 @@ private func waitUntilIdle(_ engine: DirectiveEngine) async {
     while engine.commandInFlight && .now < deadline { await Task.yield() }
 }
 
+@MainActor
+@Test func spokenSubmissionPairsTheOriginalTextWithTheInitialRunOnly() async {
+    let engine = DirectiveEngine(aliasPersistenceKey: nil)
+    engine.commandJourneyEnabled = true
+    engine.feedback.whisperEnabled = false
+    engine.registry.register(.init(id: "app.publish", title: "Publish report", safety: .confirm)) { _ in
+        .init(spokenSummary: "Published")
+    }
+    engine.registerNavigation(id: "app.export", title: "Export report") {
+        .init(succeeded: false, spokenSummary: "Export failed")
+    }
+    var submissions: [String] = []
+    var completions: [[DirectiveExecutionResult]] = []
+    engine.onSpokenCommandSubmitted = { text in
+        submissions.append(text)
+        return { completions.append($0) }
+    }
+    engine.submitSpokenCommand("Turn it into glitter")
+    engine.submitSpokenCommand("Export report")
+    #expect(submissions == ["Turn it into glitter"])
+    await waitUntilIdle(engine)
+    #expect(completions.last?.last?.status == .notFound)
+
+    engine.submitSpokenCommand("Export report")
+    await waitUntilIdle(engine)
+    #expect(completions.last?.last?.status == .failed)
+    engine.submitSpokenCommand("What does warp drive mean?")
+    #expect(completions.last?.last?.command.actionID == DirectiveKnowledgeCatalog.explainActionID)
+    engine.submitSpokenCommand("Publish report")
+    await waitUntilIdle(engine)
+    #expect(completions.last?.last?.status == .confirmationRequired)
+    await engine.confirmCommandStep()
+    #expect(engine.commandProgress?.results.last?.status == .executed)
+    #expect(submissions == ["Turn it into glitter", "Export report", "What does warp drive mean?", "Publish report"])
+    #expect(completions.count == 4)
+}
+
+@MainActor
+@Test func spokenCallbackIgnoresTypedPartialAndPreviouslySubmittedCommands() async {
+    let engine = DirectiveEngine(aliasPersistenceKey: nil)
+    engine.feedback.whisperEnabled = false
+    engine.commandJourneyEnabled = true
+    engine.submitSpokenCommand("Earlier command")
+    var submissions: [String] = []
+    var completed: [String] = []
+    engine.onSpokenCommandSubmitted = { text in
+        submissions.append(text)
+        return { _ in completed.append(text) }
+    }
+    await waitUntilIdle(engine)
+    engine.submitCommand("Typed command")
+    await waitUntilIdle(engine)
+    await engine.process(utterance: "Direct call")
+    engine.speech.onPartialUtterance?("Incomplete")
+    #expect(submissions.isEmpty)
+    engine.speech.onFinalUtterance?("Final speech")
+    #expect(submissions == ["Final speech"])
+    let deadline = ContinuousClock.now + .seconds(2)
+    while completed.isEmpty && .now < deadline { await Task.yield() }
+    #expect(completed == ["Final speech"])
+}
+
 private final class ObservationFlag: Sendable {
     private let state = OSAllocatedUnfairLock(initialState: false)
     var value: Bool { state.withLock { $0 } }

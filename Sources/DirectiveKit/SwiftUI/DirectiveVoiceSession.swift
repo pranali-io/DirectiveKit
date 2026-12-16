@@ -253,7 +253,7 @@ import Observation
             if !matches {
                 showTyping(message: "The original target changed", text: text)
             } else if mayExecute && canCapture {
-                engine.submitCommand(text)
+                engine.submitSpokenCommand(text)
             } else if !text.isEmpty {
                 showTyping(message: "Review what we heard", text: text)
             } else {
